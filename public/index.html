@@ -100,23 +100,11 @@
         <p class="hint">Muhabbet'i telefonuna veya bilgisayarına uygulama gibi kurabilirsin. Bildirimler izin verdiğinde uygulama kapalıyken de gelir.</p>
         <button type="button" id="installBtn" class="btn-secondary hidden">Uygulamayı Kur</button>
         <p class="hint" id="installNote"></p>
+        <div class="download-links">
+          <a id="downloadExe" class="btn-primary" href="https://github.com/ERDEM-COULD/muhabbet-chat/releases/latest/download/Muhabbet-Windows.exe" download>⬇ Windows için indir (.exe)</a>
+          <a id="downloadApk" class="btn-secondary" href="https://github.com/ERDEM-COULD/muhabbet-chat/releases/latest/download/Muhabbet-Android.apk" download>⬇ Android için indir (.apk)</a>
+        </div>
       </div>
-    </div>
-  </div>
-
-  <!-- ============================== UYGULAMA KİLİDİ ============================== -->
-  <div id="lockScreen" class="lock-screen hidden">
-    <div class="lock-card">
-      <div class="lock-icon">🔒</div>
-      <h2>Uygulama Kilitli</h2>
-      <p class="hint" id="lockUserText"></p>
-      <form id="lockForm" autocomplete="off">
-        <label for="lockPassword">Uygulama şifresi</label>
-        <input id="lockPassword" type="password" placeholder="Uygulama şifreni gir" autocomplete="off" />
-        <p id="lockError" class="form-error" role="alert"></p>
-        <button type="submit" class="btn-primary" id="lockBtn">Kilidi Aç</button>
-      </form>
-      <button type="button" id="lockLogoutBtn" class="btn-ghost">Çıkış yap</button>
     </div>
   </div>
 
