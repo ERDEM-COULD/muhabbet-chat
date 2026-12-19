@@ -1,0 +1,32 @@
+{
+  "name": "muhabbet-desktop",
+  "version": "2.0.0",
+  "private": true,
+  "description": "Muhabbet masaüstü uygulaması (Electron)",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder --win"
+  },
+  "devDependencies": {
+    "electron": "^31.3.1",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "app.muhabbet.chat",
+    "productName": "Muhabbet",
+    "files": ["main.js", "package.json"],
+    "win": {
+      "target": [
+        { "target": "nsis", "arch": ["x64"] },
+        { "target": "portable", "arch": ["x64"] }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true
+    }
+  }
+}
