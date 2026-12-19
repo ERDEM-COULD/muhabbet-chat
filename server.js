@@ -100,6 +100,43 @@ function clientIp(req) {
   return ip;
 }
 
+// Aynı ağ sayılan önek: IPv4'te ilk 3 hane, IPv6'da ilk 4 grup.
+function networkOf(ip) {
+  if (!ip) return '';
+  if (ip.includes(':')) return ip.split(':').slice(0, 4).join(':');
+  return ip.split('.').slice(0, 3).join('.');
+}
+
+function parseCookies(req) {
+  const out = {};
+  const h = req.headers.cookie || '';
+  for (const part of h.split(';')) {
+    const i = part.indexOf('=');
+    if (i > 0) {
+      try { out[part.slice(0, i).trim()] = decodeURIComponent(part.slice(i + 1).trim()); } catch (e) {}
+    }
+  }
+  return out;
+}
+
+function deviceOf(req) {
+  const h = req.headers && req.headers['x-device-id'];
+  if (h) return String(h).slice(0, 80);
+  if (req.headers) return String(parseCookies(req).mh_dev || '').slice(0, 80);
+  return '';
+}
+
+// Cihaz kimliği yoksa üret ve çerezle tarayıcıya bağla.
+function ensureDevice(req, res) {
+  let d = deviceOf(req);
+  if (!d) {
+    d = crypto.randomBytes(16).toString('hex');
+    const secure = req.secure || req.headers['x-forwarded-proto'] === 'https';
+    res.setHeader('Set-Cookie', 'mh_dev=' + d + '; Path=/; Max-Age=31536000; HttpOnly; SameSite=Lax' + (secure ? '; Secure' : ''));
+  }
+  return d;
+}
+
 function normEmail(v) {
   return String(v || '').trim().toLowerCase();
 }
@@ -393,6 +430,9 @@ io.use((socket, next) => {
   if (!s) return next(new Error('auth'));
   const u = findUser(s.userId);
   if (!u) return next(new Error('auth'));
+  const headers = socket.handshake.headers || {};
+  const dev = String((socket.handshake.auth && socket.handshake.auth.deviceId) || String(parseCookies({ headers }).mh_dev || ''));
+  if (s.deviceId && dev && s.deviceId !== dev) return next(new Error('auth'));
   socket.data.userId = u.id;
   next();
 });
@@ -517,7 +557,27 @@ function auth(req, res, next) {
   const user = findUser(s.userId);
   if (!user) return res.status(401).json({ error: 'Hesap bulunamadı.', code: 'AUTH' });
   const ip = clientIp(req);
-  if (s.ip !== ip) {
+  const dev = deviceOf(req);
+  if (dev) {
+    if (!s.deviceId) {
+      // Eski oturum: cihaza bağla.
+      s.deviceId = dev;
+      s.ip = ip;
+      saveDb();
+    } else if (s.deviceId !== dev) {
+      // Aynı oturum başka bir cihazdan kullanılmak isteniyor.
+      delete db.sessions[token];
+      saveDb();
+      return res.status(401).json({
+        error: 'Hesabına başka bir cihazdan giriş denendi. Güvenlik için şifrenle tekrar giriş yap.',
+        code: 'NEW_IP',
+      });
+    } else if (s.ip !== ip) {
+      // Aynı cihaz, ağ değişti (ör. Wi-Fi → mobil veri): oturum devam eder.
+      s.ip = ip;
+      saveDb();
+    }
+  } else if (s.ip !== ip && networkOf(s.ip) !== networkOf(ip)) {
     delete db.sessions[token];
     saveDb();
     return res.status(401).json({
@@ -531,9 +591,9 @@ function auth(req, res, next) {
   next();
 }
 
-function createSession(userId, ip) {
+function createSession(userId, ip, deviceId) {
   const token = crypto.randomBytes(32).toString('hex');
-  db.sessions[token] = { userId, ip, createdAt: now() };
+  db.sessions[token] = { userId, ip, deviceId: deviceId || '', createdAt: now() };
   saveDb();
   return token;
 }
@@ -634,7 +694,7 @@ app.post('/api/register/verify', (req, res) => {
   delete db.pending[emailLower];
   const ip = clientIp(req);
   user.knownIps.push(ip);
-  const token = createSession(user.id, ip);
+  const token = createSession(user.id, ip, ensureDevice(req, res));
   saveDb();
   res.json({ ok: true, token, user: selfUser(user), newIp: false });
 });
@@ -650,11 +710,12 @@ app.post('/api/login', async (req, res) => {
   }
   const ip = clientIp(req);
   const known = user.knownIps || [];
-  const newIp = known.length > 0 && !known.includes(ip);
+  const net = networkOf(ip);
+  const newIp = known.length > 0 && !known.some((k) => networkOf(k) === net);
   if (!known.includes(ip)) {
     user.knownIps = known.concat(ip).slice(-30);
   }
-  const token = createSession(user.id, ip);
+  const token = createSession(user.id, ip, ensureDevice(req, res));
   saveDb();
 
   let mailSent = false;
@@ -1088,7 +1149,7 @@ app.post('/api/groups/:id/members', auth, (req, res) => {
   if (!target) return fail(res, 404, 'Kullanıcı bulunamadı.');
   if (conv.members.includes(targetId)) return fail(res, 409, 'Bu kişi zaten grupta.');
   if (isBlockedBy(targetId, me.id) || isBlockedBy(me.id, targetId)) {
-    return fail(res, 403, 'Bu kişi gruba eklenemez.');
+    return fail(res, 403, 'Bu kişi gruba eklenmez.');
   }
   conv.members.push(targetId);
   saveDb();

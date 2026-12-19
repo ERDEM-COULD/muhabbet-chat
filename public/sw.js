@@ -1,5 +1,5 @@
 /* Muhabbet service worker: çevrimdışı kabuk + push bildirimleri */
-const CACHE = 'muhabbet-v2';
+const CACHE = 'muhabbet-v3';
 const SHELL = ['/', '/style.css', '/app.js', '/manifest.webmanifest', '/icon-192.png', '/icon-512.png'];
 
 self.addEventListener('install', (e) => {
