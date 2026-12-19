@@ -1,8 +1,8 @@
 {
   "name": "muhabbet-chat",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "private": true,
-  "description": "Muhabbet — gerçek zamanlı sohbet sitesi (Node.js, Express, Socket.IO)",
+  "description": "Muhabbet — hesaplı, kişisel sohbetli, gruplu gerçek zamanlı sohbet uygulaması",
   "main": "server.js",
   "scripts": {
     "start": "node server.js"
@@ -12,6 +12,7 @@
   },
   "dependencies": {
     "express": "^4.21.2",
-    "socket.io": "^4.8.1"
+    "socket.io": "^4.8.1",
+    "web-push": "^3.6.7"
   }
 }

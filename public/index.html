@@ -3,16 +3,24 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <title>Muhabbet — Gerçek Zamanlı Sohbet</title>
-  <meta name="description" content="Muhabbet: anında, gerçek zamanlı sohbet odaları. Takma adını seç ve katıl." />
+  <title>Muhabbet — Sohbet</title>
+  <meta name="description" content="Muhabbet: hesaplı, kişisel sohbetli, gruplu gerçek zamanlı sohbet uygulaması." />
+  <meta name="theme-color" content="#6366f1" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%236366f1'/%3E%3Cstop offset='1' stop-color='%238b5cf6'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='16' fill='url(%23g)'/%3E%3Cpath d='M18 22h28a4 4 0 0 1 4 4v14a4 4 0 0 1-4 4H32l-9 8v-8h-5a4 4 0 0 1-4-4V26a4 4 0 0 1 4-4z' fill='%23fff'/%3E%3Ccircle cx='25' cy='33' r='2.6' fill='%236366f1'/%3E%3Ccircle cx='32' cy='33' r='2.6' fill='%236366f1'/%3E%3Ccircle cx='39' cy='33' r='2.6' fill='%236366f1'/%3E%3C/svg%3E" />
+  <link rel="apple-touch-icon" href="/icon-192.png" />
   <link rel="stylesheet" href="/style.css" />
 </head>
 <body>
-  <div id="loginScreen" class="login-screen">
-    <div class="login-blob blob-1"></div>
-    <div class="login-blob blob-2"></div>
-    <div class="login-card">
+
+  <!-- ============================== GİRİŞ / KAYIT ============================== -->
+  <div id="authScreen" class="auth-screen">
+    <div class="blob blob-1"></div>
+    <div class="blob blob-2"></div>
+    <div class="auth-card">
       <div class="brand-mark">
         <svg viewBox="0 0 64 64" width="34" height="34" aria-hidden="true">
           <path d="M18 22h28a4 4 0 0 1 4 4v14a4 4 0 0 1-4 4H32l-9 8v-8h-5a4 4 0 0 1-4-4V26a4 4 0 0 1 4-4z" fill="#fff"/>
@@ -22,30 +30,103 @@
         </svg>
       </div>
       <h1>Muhabbet</h1>
-      <p class="login-sub">Takma adını seç, anında sohbete katıl. Kayıt gerekmez.</p>
-      <form id="loginForm" autocomplete="off" novalidate>
-        <label for="nickname">Takma ad</label>
-        <input id="nickname" name="nickname" type="text" maxlength="20" placeholder="ör. Deniz" autocomplete="off" spellcheck="false" />
-        <p id="loginError" class="login-error" role="alert"></p>
-        <button type="submit" class="btn-primary" id="loginBtn">
-          Sohbete Başla
-          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
-        </button>
+      <p class="auth-sub" id="authSub">Hesabına giriş yap ve sohbete devam et.</p>
+
+      <div class="auth-tabs" id="authTabs">
+        <button type="button" id="tabLogin" class="auth-tab active">Giriş Yap</button>
+        <button type="button" id="tabRegister" class="auth-tab">Hesap Oluştur</button>
+      </div>
+
+      <div id="authNotice" class="notice hidden"></div>
+
+      <!-- Giriş -->
+      <form id="loginForm" class="auth-form" autocomplete="on" novalidate>
+        <label for="loginEmail">E-posta</label>
+        <input id="loginEmail" type="email" placeholder="ornek@mail.com" autocomplete="username" />
+        <label for="loginPassword">Şifre</label>
+        <input id="loginPassword" type="password" placeholder="Şifren" autocomplete="current-password" />
+        <p id="loginError" class="form-error" role="alert"></p>
+        <button type="submit" id="loginBtn" class="btn-primary">Giriş Yap</button>
       </form>
-      <div class="login-features">
-        <span>⚡ Gerçek zamanlı</span>
-        <span>💬 4 oda</span>
-        <span>👥 Çevrimiçi liste</span>
+
+      <!-- Kayıt -->
+      <form id="registerForm" class="auth-form hidden" autocomplete="off" novalidate>
+        <div class="row-2">
+          <div>
+            <label for="regFirstName">İsim</label>
+            <input id="regFirstName" type="text" maxlength="30" placeholder="İsim" autocomplete="given-name" />
+          </div>
+          <div>
+            <label for="regLastName">Soyisim</label>
+            <input id="regLastName" type="text" maxlength="30" placeholder="Soyisim" autocomplete="family-name" />
+          </div>
+        </div>
+        <div class="row-2">
+          <div>
+            <label for="regAge">Yaş</label>
+            <input id="regAge" type="number" min="13" max="120" placeholder="Yaş" />
+          </div>
+          <div>
+            <label for="regEmail">E-posta</label>
+            <input id="regEmail" type="email" placeholder="ornek@mail.com" autocomplete="email" />
+          </div>
+        </div>
+        <label for="regPassword">Şifre</label>
+        <input id="regPassword" type="password" placeholder="Şifre oluştur" autocomplete="new-password" />
+        <p class="hint">En az 8 karakter, bir büyük harf, bir küçük harf ve bir rakam.</p>
+        <div id="pwStrength" class="pw-strength"><i></i><i></i><i></i><i></i></div>
+        <label for="regPassword2">Şifre (tekrar)</label>
+        <input id="regPassword2" type="password" placeholder="Şifreyi tekrar yaz" autocomplete="new-password" />
+        <p id="regError" class="form-error" role="alert"></p>
+        <button type="submit" id="regBtn" class="btn-primary">Doğrulama Kodu Gönder</button>
+      </form>
+
+      <!-- E-posta doğrulama -->
+      <form id="verifyForm" class="auth-form hidden" autocomplete="off" novalidate>
+        <p class="verify-text" id="verifyText"></p>
+        <div id="verifyDevNote" class="notice hidden"></div>
+        <label for="verifyCode">Doğrulama kodu (6 haneli)</label>
+        <input id="verifyCode" type="text" inputmode="numeric" maxlength="6" placeholder="000000" class="code-input" />
+        <p id="verifyError" class="form-error" role="alert"></p>
+        <button type="submit" id="verifyBtn" class="btn-primary">E-postamı Doğrula</button>
+        <div class="verify-actions">
+          <button type="button" id="resendBtn" class="btn-ghost">Kodu tekrar gönder</button>
+          <button type="button" id="backBtn" class="btn-ghost">Geri dön</button>
+        </div>
+      </form>
+
+      <div class="install-box">
+        <div class="install-title">Uygulama olarak kullan</div>
+        <p class="hint">Muhabbet'i telefonuna veya bilgisayarına uygulama gibi kurabilirsin. Bildirimler izin verdiğinde uygulama kapalıyken de gelir.</p>
+        <button type="button" id="installBtn" class="btn-secondary hidden">Uygulamayı Kur</button>
+        <p class="hint" id="installNote"></p>
       </div>
     </div>
   </div>
 
+  <!-- ============================== UYGULAMA KİLİDİ ============================== -->
+  <div id="lockScreen" class="lock-screen hidden">
+    <div class="lock-card">
+      <div class="lock-icon">🔒</div>
+      <h2>Uygulama Kilitli</h2>
+      <p class="hint" id="lockUserText"></p>
+      <form id="lockForm" autocomplete="off">
+        <label for="lockPassword">Uygulama şifresi</label>
+        <input id="lockPassword" type="password" placeholder="Uygulama şifreni gir" autocomplete="off" />
+        <p id="lockError" class="form-error" role="alert"></p>
+        <button type="submit" class="btn-primary" id="lockBtn">Kilidi Aç</button>
+      </form>
+      <button type="button" id="lockLogoutBtn" class="btn-ghost">Çıkış yap</button>
+    </div>
+  </div>
+
+  <!-- ============================== SOHBET UYGULAMASI ============================== -->
   <div id="app" class="app hidden">
     <div id="sidebarOverlay" class="sidebar-overlay"></div>
 
     <aside class="sidebar" id="sidebar">
       <div class="sidebar-head">
-        <div class="brand small">
+        <div class="brand">
           <div class="brand-mark tiny">
             <svg viewBox="0 0 64 64" width="20" height="20" aria-hidden="true">
               <path d="M18 22h28a4 4 0 0 1 4 4v14a4 4 0 0 1-4 4H32l-9 8v-8h-5a4 4 0 0 1-4-4V26a4 4 0 0 1 4-4z" fill="#fff"/>
@@ -58,49 +139,56 @@
         </div>
       </div>
 
-      <div class="sidebar-scroll">
-        <div class="side-section-title">Kanallar</div>
-        <nav id="channelList" class="channel-list" aria-label="Kanallar"></nav>
-
-        <div class="side-section-title">
-          Çevrimiçi
-          <span id="onlineCount" class="count-pill">0</span>
-        </div>
-        <ul id="onlineList" class="online-list" aria-label="Çevrimiçi kullanıcılar"></ul>
-      </div>
-
-      <div class="sidebar-foot">
-        <div class="me">
-          <div id="meAvatar" class="avatar small"></div>
-          <div class="me-info">
+      <div class="side-me">
+        <button type="button" id="meBtn" class="me-btn" title="Ayarlar">
+          <span id="meAvatarWrap" class="avatar-wrap"></span>
+          <span class="me-info">
             <strong id="meName"></strong>
-            <span>Çevrimiçi</span>
-          </div>
-        </div>
-        <button id="leaveBtn" class="icon-btn" title="Sohbetten ayrıl" aria-label="Sohbetten ayrıl">
-          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="M16 17l5-5-5-5"/><path d="M21 12H9"/></svg>
+            <span id="meSub">Ayarlar</span>
+          </span>
         </button>
+        <button type="button" id="settingsBtn" class="icon-btn" title="Ayarlar" aria-label="Ayarlar">⚙</button>
       </div>
+
+      <div class="side-actions">
+        <button type="button" id="newChatBtn" class="btn-soft">＋ Yeni sohbet</button>
+        <button type="button" id="newGroupBtn" class="btn-soft">👥 Yeni grup</button>
+      </div>
+
+      <div class="side-search">
+        <input id="convSearch" type="text" placeholder="Sohbet veya kişi ara" autocomplete="off" />
+      </div>
+
+      <div id="convList" class="conv-list"></div>
     </aside>
 
     <main class="chat">
       <header class="chat-head">
-        <button id="menuBtn" class="icon-btn menu-btn" aria-label="Kanalları aç">
-          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
-        </button>
+        <button type="button" id="menuBtn" class="icon-btn menu-btn" aria-label="Menü">☰</button>
+        <span id="chatAvatarWrap" class="avatar-wrap"></span>
         <div class="chat-title">
-          <h2 id="channelTitle"># genel</h2>
-          <p id="channelTopic"></p>
+          <h2 id="chatName">Muhabbet</h2>
+          <p id="chatSub">Bir sohbet seç</p>
         </div>
-        <div class="head-status" id="connStatus">
-          <span class="dot"></span>
-          <span id="connText">Çevrimiçi</span>
-        </div>
+        <button type="button" id="chatSearchBtn" class="icon-btn light" title="Sohbette ara" aria-label="Sohbette ara">🔍</button>
+        <button type="button" id="chatMuteBtn" class="icon-btn light hidden" title="Bildirimleri sustur" aria-label="Bildirimleri sustur">🔔</button>
+        <button type="button" id="chatInfoBtn" class="icon-btn light hidden" title="Bilgi" aria-label="Bilgi">ℹ</button>
       </header>
 
-      <div id="connBanner" class="conn-banner hidden">Bağlantı kesildi. Yeniden bağlanıyor…</div>
+      <div id="chatSearchBar" class="chat-search-bar hidden">
+        <input id="msgSearch" type="text" placeholder="Bu sohbette ara…" autocomplete="off" />
+        <button type="button" id="msgSearchClose" class="btn-ghost small">Kapat</button>
+      </div>
 
-      <div id="messages" class="messages" aria-live="polite"></div>
+      <div id="banner" class="banner hidden"></div>
+
+      <div id="messages" class="messages" aria-live="polite">
+        <div class="empty-chat">
+          <div class="empty-icon">💬</div>
+          <h3>Hoş geldin!</h3>
+          <p>Soldan bir sohbet seç veya yeni bir kişisel sohbet ya da grup başlat.</p>
+        </div>
+      </div>
 
       <div id="typingIndicator" class="typing hidden">
         <span class="typing-dots"><i></i><i></i><i></i></span>
@@ -108,21 +196,21 @@
       </div>
 
       <div class="composer-wrap">
-        <form id="composer" class="composer" autocomplete="off">
+        <form id="composer" class="composer hidden" autocomplete="off">
           <div class="emoji-wrap">
-            <button type="button" id="emojiBtn" class="icon-btn emoji-btn" aria-label="Emoji seç" title="Emoji">
-              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><line x1="9" y1="9" x2="9.01" y2="9"/><line x1="15" y1="9" x2="15.01" y2="9"/></svg>
-            </button>
-            <div id="emojiPanel" class="emoji-panel hidden" role="menu" aria-label="Emojiler"></div>
+            <button type="button" id="emojiBtn" class="icon-btn" aria-label="Emoji" title="Emoji">😊</button>
+            <div id="emojiPanel" class="emoji-panel hidden"></div>
           </div>
-          <textarea id="msgInput" rows="1" maxlength="1000" placeholder="Mesaj yaz…" aria-label="Mesaj"></textarea>
-          <button type="submit" id="sendBtn" class="send-btn" aria-label="Gönder" title="Gönder">
-            <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 2L11 13"/><path d="M22 2l-7 20-4-9-9-4 20-7z"/></svg>
-          </button>
+          <textarea id="msgInput" rows="1" maxlength="2000" placeholder="Mesaj yaz…" aria-label="Mesaj"></textarea>
+          <button type="submit" id="sendBtn" class="send-btn" aria-label="Gönder" title="Gönder">➤</button>
         </form>
+        <div id="composerLock" class="composer-lock hidden"></div>
       </div>
     </main>
   </div>
+
+  <div id="modalRoot"></div>
+  <div id="toast" class="toast hidden"></div>
 
   <script src="/socket.io/socket.io.js"></script>
   <script src="/app.js"></script>
