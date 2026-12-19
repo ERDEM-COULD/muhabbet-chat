@@ -108,6 +108,22 @@
     </div>
   </div>
 
+  <!-- ============================== UYGULAMA KİLİDİ (kapalı) ============================== -->
+  <div id="lockScreen" class="lock-screen hidden">
+    <div class="lock-card">
+      <div class="lock-icon">🔒</div>
+      <h2>Uygulama Kilitli</h2>
+      <p class="hint" id="lockUserText"></p>
+      <form id="lockForm" autocomplete="off">
+        <label for="lockPassword">Uygulama şifresi</label>
+        <input id="lockPassword" type="password" placeholder="Uygulama şifreni gir" autocomplete="off" />
+        <p id="lockError" class="form-error" role="alert"></p>
+        <button type="submit" class="btn-primary" id="lockBtn">Kilidi Aç</button>
+      </form>
+      <button type="button" id="lockLogoutBtn" class="btn-ghost">Çıkış yap</button>
+    </div>
+  </div>
+
   <!-- ============================== SOHBET UYGULAMASI ============================== -->
   <div id="app" class="app hidden">
     <div id="sidebarOverlay" class="sidebar-overlay"></div>
@@ -202,5 +218,6 @@
 
   <script src="/socket.io/socket.io.js"></script>
   <script src="/app.js"></script>
+  <script src="/nolock.js"></script>
 </body>
 </html>

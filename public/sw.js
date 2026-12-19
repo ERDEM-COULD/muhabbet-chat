@@ -1,6 +1,6 @@
 /* Muhabbet service worker: çevrimdışı kabuk + push bildirimleri */
-const CACHE = 'muhabbet-v4';
-const SHELL = ['/', '/style.css', '/app.js', '/manifest.webmanifest', '/icon-192.png', '/icon-512.png'];
+const CACHE = 'muhabbet-v5';
+const SHELL = ['/', '/style.css', '/app.js', '/nolock.js', '/manifest.webmanifest', '/icon-192.png', '/icon-512.png'];
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
