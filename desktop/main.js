@@ -50,10 +50,13 @@ if (!gotLock) {
   });
 
   app.whenReady().then(() => {
-    // Bildirim izinleri sayfadan istenince sorulsun.
+    // Bildirim ve mikrofon gibi izinler sayfadan istenince sorulsun.
     session.defaultSession.setPermissionRequestHandler((_wc, permission, callback) => {
-      if (permission === 'notifications' || permission === 'clipboard-read') return callback(true);
+      if (permission === 'notifications' || permission === 'clipboard-read' || permission === 'media' || permission === 'mediaKeySystem') return callback(true);
       return callback(false);
+    });
+    session.defaultSession.setPermissionCheckHandler((_wc, permission) => {
+      return permission === 'media' || permission === 'notifications' || permission === 'clipboard-read';
     });
 
     createWindow();

@@ -23,27 +23,39 @@ const io = new Server(server, { maxHttpBufferSize: 4e6 });
 const PORT = process.env.PORT || 3001;
 const DATA_DIR = path.join(__dirname, 'data');
 const DB_FILE = path.join(DATA_DIR, 'db.json');
+const ARCHIVE_FILE = path.join(DATA_DIR, 'archive.json');
+const BACKUP_DIR = path.join(DATA_DIR, 'backups');
 
 const AVATAR_COLORS = ['#6366f1', '#ec4899', '#f59e0b', '#10b981', '#3b82f6', '#8b5cf6', '#ef4444', '#14b8a6'];
-const MAX_MESSAGES_PER_CONV = 500;
 const MAX_MESSAGE_LENGTH = 2000;
 const CODE_TTL = 15 * 60 * 1000;
 
 /* ------------------------------------------------------------------ VAPID */
 
-let vapidKeys = {
-  publicKey: process.env.VAPID_PUBLIC_KEY || '',
-  privateKey: process.env.VAPID_PRIVATE_KEY || '',
-};
-if (!vapidKeys.publicKey || !vapidKeys.privateKey) {
-  const k = webpush.generateVAPIDKeys();
-  vapidKeys = { publicKey: k.publicKey, privateKey: k.privateKey };
-  console.warn('VAPID anahtarları ortamda yok; geçici anahtar üretildi (push abonelikleri yeniden başlatmada geçersiz olur).');
-}
-try {
-  webpush.setVapidDetails('mailto:admin@muhabbet.app', vapidKeys.publicKey, vapidKeys.privateKey);
-} catch (e) {
-  console.warn('VAPID ayarı yapılamadı:', e.message);
+let vapidKeys = { publicKey: '', privateKey: '' };
+
+function initVapid() {
+  let pub = process.env.VAPID_PUBLIC_KEY || '';
+  let priv = process.env.VAPID_PRIVATE_KEY || '';
+  if (!pub || !priv) {
+    if (db.vapid && db.vapid.publicKey && db.vapid.privateKey) {
+      pub = db.vapid.publicKey;
+      priv = db.vapid.privateKey;
+    } else {
+      const k = webpush.generateVAPIDKeys();
+      pub = k.publicKey;
+      priv = k.privateKey;
+      db.vapid = { publicKey: pub, privateKey: priv };
+      saveDb();
+      console.warn('VAPID anahtarları ortamda yok; kalıcı anahtar üretildi ve JSON veri dosyasına kaydedildi.');
+    }
+  }
+  vapidKeys = { publicKey: pub, privateKey: priv };
+  try {
+    webpush.setVapidDetails('mailto:admin@muhabbet.app', vapidKeys.publicKey, vapidKeys.privateKey);
+  } catch (e) {
+    console.warn('VAPID ayarı yapılamadı:', e.message);
+  }
 }
 
 /* ---------------------------------------------------------------- storage */
@@ -57,35 +69,209 @@ function emptyDb() {
     pending: {},       // e-posta doğrulama bekleyen kayıtlar
     codes: {},         // userId:purpose -> kod
     pushSubs: {},      // userId -> [subscription]
+    vapid: null,       // kalıcı web push anahtarları
+    meta: { createdAt: 0, lastSnapshot: 0 },
   };
 }
 
 let db = emptyDb();
+// Silinen mesajlar, düzenlenen mesajların eski halleri ve silinen gruplar burada tutulur; hiçbiri atılmaz.
+let archiveStore = { entries: [] };
 let saveTimer = null;
+let ghTimer = null;
+let dirty = false;
+let archiveDirty = false;
 
-function loadDb() {
+/* ---- GitHub yedekleme (isteğe bağlı): Render gibi geçici diskli ortamlarda veriyi kalıcı tutar.
+   Gerekli ortam değişkenleri: GITHUB_BACKUP_TOKEN, GITHUB_BACKUP_REPO (örn. kullanici/muhabbet-veri).
+   İsteğe bağlı: GITHUB_BACKUP_BRANCH, GITHUB_BACKUP_PATH (varsayılan "muhabbet-data"). ---- */
+const GH_TOKEN = process.env.GITHUB_BACKUP_TOKEN || process.env.GITHUB_TOKEN || '';
+const GH_REPO = process.env.GITHUB_BACKUP_REPO || '';
+const GH_BRANCH = process.env.GITHUB_BACKUP_BRANCH || '';
+const GH_PREFIX = (process.env.GITHUB_BACKUP_PATH || 'muhabbet-data').replace(/^\/+|\/+$/g, '');
+const ghEnabled = !!(GH_TOKEN && GH_REPO);
+
+async function ghGet(file) {
+  if (!ghEnabled) return null;
   try {
-    if (fs.existsSync(DB_FILE)) {
-      const parsed = JSON.parse(fs.readFileSync(DB_FILE, 'utf8'));
-      db = Object.assign(emptyDb(), parsed);
-      return;
-    }
+    const q = GH_BRANCH ? '?ref=' + encodeURIComponent(GH_BRANCH) : '';
+    const r = await fetch(`https://api.github.com/repos/${GH_REPO}/contents/${GH_PREFIX}/${file}${q}`, {
+      headers: { Authorization: 'Bearer ' + GH_TOKEN, Accept: 'application/vnd.github+json', 'User-Agent': 'muhabbet-chat' },
+    });
+    if (!r.ok) return null;
+    const j = await r.json();
+    if (!j || !j.content) return null;
+    return Buffer.from(String(j.content).replace(/\n/g, ''), 'base64').toString('utf8');
   } catch (e) {
-    console.warn('Veri dosyası okunamadı, yeni veriyle devam ediliyor:', e.message);
+    return null;
   }
-  db = emptyDb();
 }
 
-function saveDb() {
-  clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => {
+async function ghPut(file, text) {
+  if (!ghEnabled) return;
+  try {
+    const url = `https://api.github.com/repos/${GH_REPO}/contents/${GH_PREFIX}/${file}`;
+    const headers = {
+      Authorization: 'Bearer ' + GH_TOKEN,
+      Accept: 'application/vnd.github+json',
+      'User-Agent': 'muhabbet-chat',
+      'Content-Type': 'application/json',
+    };
+    let sha = null;
+    const q = GH_BRANCH ? '?ref=' + encodeURIComponent(GH_BRANCH) : '';
+    const gr = await fetch(url + q, { headers });
+    if (gr.ok) {
+      const gj = await gr.json();
+      sha = gj && gj.sha ? gj.sha : null;
+    }
+    const body = { message: 'Muhabbet veri yedeği: ' + file, content: Buffer.from(text, 'utf8').toString('base64') };
+    if (sha) body.sha = sha;
+    if (GH_BRANCH) body.branch = GH_BRANCH;
+    const r = await fetch(url, { method: 'PUT', headers, body: JSON.stringify(body) });
+    if (!r.ok) console.warn('GitHub yedeği yazılamadı (' + file + '):', r.status);
+  } catch (e) {
+    console.warn('GitHub yedek hatası:', e.message);
+  }
+}
+
+function scheduleGithubBackup() {
+  if (!ghEnabled) return;
+  clearTimeout(ghTimer);
+  ghTimer = setTimeout(async () => {
+    await ghPut('db.json', JSON.stringify(db));
+    await ghPut('archive.json', JSON.stringify(archiveStore));
+  }, 8000);
+}
+
+function readJsonFile(file) {
+  try {
+    if (!fs.existsSync(file)) return null;
+    const txt = fs.readFileSync(file, 'utf8');
+    if (!txt.trim()) return null;
+    return JSON.parse(txt);
+  } catch (e) {
+    console.warn('JSON okunamadı (' + path.basename(file) + '):', e.message);
+    // Bozuk dosyayı silme, kenara koy.
     try {
-      fs.mkdirSync(DATA_DIR, { recursive: true });
-      fs.writeFileSync(DB_FILE, JSON.stringify(db));
+      const broken = file + '.bozuk-' + now() + '.json';
+      fs.renameSync(file, broken);
+      console.warn('Bozuk dosya korundu:', path.basename(broken));
+    } catch (e2) {}
+    return null;
+  }
+}
+
+function latestBackup() {
+  try {
+    if (!fs.existsSync(BACKUP_DIR)) return null;
+    const files = fs.readdirSync(BACKUP_DIR).filter((f) => /^db-.*\.json$/.test(f)).sort();
+    for (let i = files.length - 1; i >= 0; i--) {
+      const j = readJsonFile(path.join(BACKUP_DIR, files[i]));
+      if (j) return j;
+    }
+  } catch (e) {}
+  return null;
+}
+
+function normalizeDb(parsed) {
+  const out = Object.assign(emptyDb(), parsed || {});
+  for (const k of ['users', 'conversations']) if (!Array.isArray(out[k])) out[k] = [];
+  for (const k of ['messages', 'sessions', 'pending', 'codes', 'pushSubs']) if (!out[k] || typeof out[k] !== 'object') out[k] = {};
+  if (!out.meta || typeof out.meta !== 'object') out.meta = { createdAt: now(), lastSnapshot: 0 };
+  if (!out.meta.createdAt) out.meta.createdAt = now();
+  return out;
+}
+
+async function loadDb() {
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  let parsed = readJsonFile(DB_FILE);
+  if (!parsed) parsed = latestBackup();
+  if (!parsed && ghEnabled) {
+    const txt = await ghGet('db.json');
+    if (txt) {
+      try {
+        parsed = JSON.parse(txt);
+        console.log('Veri GitHub yedeğinden geri yüklendi.');
+      } catch (e) {}
+    }
+  }
+  db = parsed ? normalizeDb(parsed) : emptyDb();
+
+  const arch = readJsonFile(ARCHIVE_FILE);
+  if (arch && Array.isArray(arch.entries)) {
+    archiveStore = { entries: arch.entries };
+  } else if (ghEnabled && !fs.existsSync(ARCHIVE_FILE)) {
+    const txt = await ghGet('archive.json');
+    if (txt) {
+      try {
+        const j = JSON.parse(txt);
+        if (j && Array.isArray(j.entries)) archiveStore = { entries: j.entries };
+      } catch (e) {}
+    }
+  }
+}
+
+function writeAtomic(file, text) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = file + '.tmp-' + process.pid;
+  fs.writeFileSync(tmp, text);
+  fs.renameSync(tmp, file);
+}
+
+// Günde en az bir kez tam yedek kopyası (son 60 gün saklanır).
+function maybeSnapshot() {
+  try {
+    const d = new Date();
+    const day = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+    const target = path.join(BACKUP_DIR, 'db-' + day + '.json');
+    if (fs.existsSync(target)) return;
+    fs.mkdirSync(BACKUP_DIR, { recursive: true });
+    writeAtomic(target, JSON.stringify(db));
+    const files = fs.readdirSync(BACKUP_DIR).filter((f) => /^db-.*\.json$/.test(f)).sort();
+    for (const old of files.slice(0, Math.max(0, files.length - 60))) {
+      try { fs.unlinkSync(path.join(BACKUP_DIR, old)); } catch (e) {}
+    }
+    db.meta = db.meta || {};
+    db.meta.lastSnapshot = now();
+  } catch (e) {
+    console.warn('Yedek kopyası yazılamadı:', e.message);
+  }
+}
+
+function flushDb() {
+  clearTimeout(saveTimer);
+  saveTimer = null;
+  if (dirty) {
+    try {
+      writeAtomic(DB_FILE, JSON.stringify(db));
+      dirty = false;
     } catch (e) {
       console.warn('Veriler kaydedilemedi:', e.message);
     }
-  }, 150);
+  }
+  if (archiveDirty) {
+    try {
+      writeAtomic(ARCHIVE_FILE, JSON.stringify(archiveStore));
+      archiveDirty = false;
+    } catch (e) {
+      console.warn('Arşiv kaydedilemedi:', e.message);
+    }
+  }
+  maybeSnapshot();
+  scheduleGithubBackup();
+}
+
+function saveDb() {
+  dirty = true;
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(flushDb, 150);
+}
+
+// Silinen bir şeyi yok etmek yerine JSON arşivine ekle.
+function saveArchive(entry) {
+  archiveStore.entries.push(Object.assign({ archivedAt: now() }, entry));
+  archiveDirty = true;
+  saveDb();
 }
 
 /* ---------------------------------------------------------------- helpers */
@@ -189,7 +375,7 @@ function findUserByEmail(email) {
   const l = normEmail(email);
   return db.users.find((u) => u.emailLower === l) || null;
 }
-function findConv(id) { return db.conversations.find((c) => c.id === id) || null; }
+function findConv(id) { return db.conversations.find((c) => c.id === id && !c.deleted) || null; }
 
 function pubUser(u) {
   if (!u) return null;
@@ -214,7 +400,6 @@ function selfUser(u) {
     friendsList: (u.friends || []).map((id) => pubUser(findUser(id))).filter(Boolean),
     blockedList: (u.blocked || []).map((id) => pubUser(findUser(id))).filter(Boolean),
     showReadReceipts: !!u.showReadReceipts,
-    lockEnabled: !!u.lockEnabled,
   });
 }
 
@@ -359,15 +544,13 @@ function convView(conv, me) {
 }
 
 function findDm(a, b) {
-  return db.conversations.find((c) => c.type === 'dm' && c.members.length === 2 && c.members.includes(a) && c.members.includes(b)) || null;
+  return db.conversations.find((c) => !c.deleted && c.type === 'dm' && c.members.length === 2 && c.members.includes(a) && c.members.includes(b)) || null;
 }
 
+// Mesajlar hiç budanmaz; hepsi JSON dosyasında kalır.
 function pushMessage(convId, msg) {
   if (!db.messages[convId]) db.messages[convId] = [];
   db.messages[convId].push(msg);
-  if (db.messages[convId].length > MAX_MESSAGES_PER_CONV) {
-    db.messages[convId] = db.messages[convId].slice(-MAX_MESSAGES_PER_CONV);
-  }
 }
 
 /* ------------------------------------------------------------------ push */
@@ -377,9 +560,10 @@ async function pushToUser(userId, payload) {
   if (!subs || !subs.length) return;
   const body = JSON.stringify(payload);
   const keep = [];
+  const isCall = payload && payload.type === 'call';
   for (const sub of subs) {
     try {
-      await webpush.sendNotification(sub, body, { TTL: 3600 });
+      await webpush.sendNotification(sub, body, { TTL: isCall ? 90 : 3600, urgency: isCall ? 'high' : 'normal' });
       keep.push(sub);
     } catch (e) {
       const code = e && e.statusCode;
@@ -437,12 +621,155 @@ io.use((socket, next) => {
   next();
 });
 
+/* ---- sesli / görüntülü arama sinyalleşmesi ---- */
+
+/** @type {Map<string, object>} callId -> arama kaydı */
+const calls = new Map();
+const CALL_RING_TTL = 60000;
+
+function userActive(userId) {
+  const socks = userSockets.get(userId);
+  if (!socks || !socks.size) return false;
+  for (const id of socks.keys()) {
+    const s = io.of('/').sockets.get(id);
+    if (s && s.data && s.data.active) return true;
+  }
+  return false;
+}
+
+function userViewing(userId, convId) {
+  const socks = userSockets.get(userId);
+  if (!socks || !socks.size) return false;
+  for (const id of socks.keys()) {
+    const s = io.of('/').sockets.get(id);
+    if (s && s.data && s.data.active && s.data.convId === convId) return true;
+  }
+  return false;
+}
+
+function callPeer(call, userId) {
+  return call.from === userId ? call.to : call.from;
+}
+
+function endCallRecord(call, reason) {
+  if (!call) return;
+  clearTimeout(call.expireTimer);
+  calls.delete(call.id);
+  emitToUser(callPeer(call, call.from), 'call:ended', { callId: call.id, reason: reason || 'ended' });
+  emitToUser(call.from, 'call:ended', { callId: call.id, reason: reason || 'ended' });
+}
+
 io.on('connection', (socket) => {
   const uidKey = socket.data.userId;
+  socket.data.active = false;
   socket.join('user:' + uidKey);
   if (!userSockets.has(uidKey)) userSockets.set(uidKey, new Map());
   userSockets.get(uidKey).set(socket.id, 1);
   broadcastPresence();
+
+  // Bu kullanıcıya hâlâ çalan aramalar varsa hemen ilet (uygulama yeni açıldıysa).
+  for (const c of calls.values()) {
+    if (c.to === uidKey && c.state === 'ringing' && now() - c.createdAt < CALL_RING_TTL) {
+      const from = findUser(c.from);
+      if (from) socket.emit('call:incoming', { callId: c.id, convId: c.convId, from: pubUser(from), media: c.media, createdAt: c.createdAt });
+    }
+  }
+
+  socket.on('client:state', (p) => {
+    socket.data.active = !!(p && p.active);
+    socket.data.convId = p && typeof p.convId === 'string' ? p.convId : null;
+  });
+
+  socket.on('call:start', (p) => {
+    if (!p || typeof p.callId !== 'string' || p.callId.length > 80) return;
+    if (calls.size > 5000) return;
+    const me = findUser(uidKey);
+    if (!me) return;
+    const conv = findConv(p.convId);
+    if (!conv || conv.type !== 'dm' || !convAccess(conv, uidKey)) return;
+    const to = String(p.to || '');
+    if (to === uidKey || !conv.members.includes(to)) return;
+    const target = findUser(to);
+    if (!target || blockedEither(uidKey, to)) return;
+    if (calls.has(p.callId)) return;
+    const media = p.media === 'video' ? 'video' : 'audio';
+    const call = { id: p.callId, convId: conv.id, from: uidKey, to, media, state: 'ringing', createdAt: now(), expireTimer: null };
+    call.expireTimer = setTimeout(() => expireCall(call.id), CALL_RING_TTL + 2000);
+    calls.set(call.id, call);
+    const fromPub = pubUser(me);
+    emitToUser(to, 'call:incoming', { callId: call.id, convId: conv.id, from: fromPub, media, createdAt: call.createdAt });
+    if (!userActive(to)) {
+      pushToUser(to, {
+        type: 'call',
+        title: (media === 'video' ? '📹 ' : '📞 ') + me.firstName + ' ' + me.lastName + ' seni arıyor',
+        body: media === 'video' ? 'Görüntülü arama — cevaplamak için dokun.' : 'Sesli arama — cevaplamak için dokun.',
+        callId: call.id,
+        convId: conv.id,
+        media,
+        url: '/',
+      });
+    }
+  });
+
+  function expireCall(callId) {
+    const c = calls.get(callId);
+    if (!c || c.state !== 'ringing') return;
+    calls.delete(callId);
+    emitToUser(c.from, 'call:ended', { callId, reason: 'missed' });
+    emitToUser(c.to, 'call:ended', { callId, reason: 'missed' });
+    const from = findUser(c.from);
+    if (from && !userActive(c.to)) {
+      pushToUser(c.to, {
+        type: 'call',
+        title: '📞 Cevapsız arama',
+        body: from.firstName + ' ' + from.lastName + ' seni aradı (' + (c.media === 'video' ? 'görüntülü' : 'sesli') + ').',
+        callId: c.id,
+        convId: c.convId,
+        url: '/',
+      });
+    }
+  }
+
+  socket.on('call:accept', (p) => {
+    const c = p && calls.get(p.callId);
+    if (!c || c.to !== uidKey || c.state !== 'ringing') {
+      if (p && p.callId) socket.emit('call:ended', { callId: p.callId, reason: 'expired' });
+      return;
+    }
+    clearTimeout(c.expireTimer);
+    c.state = 'accepted';
+    c.acceptedAt = now();
+    emitToUser(c.from, 'call:accepted', { callId: c.id });
+  });
+
+  socket.on('call:decline', (p) => {
+    const c = p && calls.get(p.callId);
+    if (!c || (c.to !== uidKey && c.from !== uidKey)) return;
+    calls.delete(c.id);
+    clearTimeout(c.expireTimer);
+    emitToUser(callPeer(c, uidKey), 'call:declined', { callId: c.id, reason: (p && p.reason) || 'declined' });
+    emitToUser(uidKey, 'call:ended', { callId: c.id, reason: 'declined' });
+  });
+
+  socket.on('call:end', (p) => {
+    const c = p && calls.get(p.callId);
+    if (!c || (c.to !== uidKey && c.from !== uidKey)) return;
+    endCallRecord(c, 'ended');
+  });
+
+  socket.on('call:fetch', (p) => {
+    const c = p && calls.get(p.callId);
+    if (!c || c.to !== uidKey || c.state !== 'ringing') return;
+    const from = findUser(c.from);
+    if (from) socket.emit('call:incoming', { callId: c.id, convId: c.convId, from: pubUser(from), media: c.media, createdAt: c.createdAt });
+  });
+
+  socket.on('rtc:signal', (p) => {
+    if (!p || typeof p.callId !== 'string' || !p.data || typeof p.data !== 'object') return;
+    const c = calls.get(p.callId);
+    if (!c || c.state !== 'accepted' || (c.from !== uidKey && c.to !== uidKey)) return;
+    emitToUser(callPeer(c, uidKey), 'rtc:signal', { callId: c.id, data: p.data });
+  });
 
   socket.on('typing', (payload) => {
     if (!payload || typeof payload.convId !== 'string') return;
@@ -465,6 +792,16 @@ io.on('connection', (socket) => {
     if (m) {
       m.delete(socket.id);
       if (!m.size) userSockets.delete(uidKey);
+    }
+    // Cihazın son bağlantısı da koparsa aktif aramaları kapat.
+    if (!userSockets.has(uidKey)) {
+      for (const c of Array.from(calls.values())) {
+        if (c.from === uidKey || c.to === uidKey) {
+          clearTimeout(c.expireTimer);
+          calls.delete(c.id);
+          emitToUser(callPeer(c, uidKey), 'call:ended', { callId: c.id, reason: 'disconnect' });
+        }
+      }
     }
     broadcastPresence();
   });
@@ -537,15 +874,44 @@ app.get('/icon-512.png', (_req, res) => {
   res.set('Content-Type', 'image/png').set('Cache-Control', 'public, max-age=86400').send(makeIcon(512));
 });
 
-app.use(express.static(path.join(__dirname, 'public')));
+app.use(express.static(path.join(__dirname, 'public'), {
+  setHeaders(res, filePath) {
+    // service worker ve ana sayfa her zaman güncel kalsın (eski önbellek aramaları gizlemesin)
+    if (/[\\/](sw\.js|index\.html)$/.test(filePath)) res.setHeader('Cache-Control', 'no-cache');
+  },
+}));
+
+/* ---- UptimeRobot / uyandırma bağlantısı: giriş ekranına girmeden doğrudan yanıt verir ---- */
+
+app.get(['/wake', '/ping', '/uptimerobot'], (_req, res) => {
+  res.set('Cache-Control', 'no-store').type('text/plain').send('ok ' + new Date().toISOString());
+});
 
 app.get('/health', (_req, res) => {
   res.json({ ok: true, online: userSockets.size, users: db.users.length, uptime: Math.round(process.uptime()) });
 });
 
 app.get('/api/config', (_req, res) => {
-  res.json({ vapidPublicKey: vapidKeys.publicKey, emailConfigured: mailConfigured() });
+  const iceServers = [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] }];
+  if (process.env.TURN_URL) {
+    iceServers.push({
+      urls: String(process.env.TURN_URL).split(',').map((s) => s.trim()).filter(Boolean),
+      username: process.env.TURN_USERNAME || '',
+      credential: process.env.TURN_CREDENTIAL || '',
+    });
+  }
+  res.json({ vapidPublicKey: vapidKeys.publicKey, emailConfigured: mailConfigured(), iceServers });
 });
+
+/* ---- uygulama indirme bağlantıları (GitHub sürüm dosyalarına yönlendirir) ---- */
+
+const DOWNLOAD_URLS = {
+  windows: process.env.WINDOWS_DOWNLOAD_URL || 'https://github.com/ERDEM-COULD/muhabbet-chat/releases/latest/download/Muhabbet-Windows.exe',
+  android: process.env.ANDROID_DOWNLOAD_URL || 'https://github.com/ERDEM-COULD/muhabbet-chat/releases/latest/download/Muhabbet-Android.apk',
+};
+
+app.get('/download/windows', (_req, res) => res.redirect(302, DOWNLOAD_URLS.windows));
+app.get('/download/android', (_req, res) => res.redirect(302, DOWNLOAD_URLS.android));
 
 /* ---- auth middleware ---- */
 
@@ -684,9 +1050,6 @@ app.post('/api/register/verify', (req, res) => {
     blocked: [],
     showOnline: true,
     showReadReceipts: true,
-    lockEnabled: false,
-    lockSalt: null,
-    lockHash: null,
     knownIps: [],
     createdAt: now(),
   };
@@ -891,41 +1254,6 @@ app.post('/api/me/password/confirm', auth, (req, res) => {
   res.json({ ok: true, user: selfUser(req.user) });
 });
 
-/* ---- uygulama kilidi ---- */
-
-app.post('/api/me/lock', auth, (req, res) => {
-  const b = req.body || {};
-  const u = req.user;
-  if (!verifyPassword(String(b.accountPassword || ''), u.pwSalt, u.pwHash)) {
-    return fail(res, 403, 'Hesap şifresi hatalı.');
-  }
-  if (b.enabled === false) {
-    u.lockEnabled = false;
-    u.lockSalt = null;
-    u.lockHash = null;
-    saveDb();
-    return res.json({ ok: true, user: selfUser(u) });
-  }
-  const pw = passwordProblem(b.appPassword);
-  if (pw) return fail(res, 400, pw);
-  if (b.appPassword !== b.appPassword2) return fail(res, 400, 'Uygulama şifreleri eşleşmiyor.');
-  const { salt, hash } = hashPassword(b.appPassword);
-  u.lockSalt = salt;
-  u.lockHash = hash;
-  u.lockEnabled = true;
-  saveDb();
-  res.json({ ok: true, user: selfUser(u) });
-});
-
-app.post('/api/me/lock/verify', auth, (req, res) => {
-  const u = req.user;
-  if (!u.lockEnabled) return res.json({ ok: true });
-  if (!verifyPassword(String((req.body || {}).password || ''), u.lockSalt, u.lockHash)) {
-    return fail(res, 403, 'Uygulama şifresi hatalı.');
-  }
-  res.json({ ok: true });
-});
-
 /* ---- push bildirimleri ---- */
 
 app.get('/api/push/key', (_req, res) => res.json({ publicKey: vapidKeys.publicKey }));
@@ -1025,6 +1353,7 @@ app.get('/api/conversations', auth, (req, res) => {
   const me = req.user;
   const list = [];
   for (const c of db.conversations) {
+    if (c.deleted) continue;
     if (!c.members.includes(me.id)) continue;
     if (!convAccess(c, me.id)) continue;
     list.push(convView(c, me));
@@ -1149,7 +1478,7 @@ app.post('/api/groups/:id/members', auth, (req, res) => {
   if (!target) return fail(res, 404, 'Kullanıcı bulunamadı.');
   if (conv.members.includes(targetId)) return fail(res, 409, 'Bu kişi zaten grupta.');
   if (isBlockedBy(targetId, me.id) || isBlockedBy(me.id, targetId)) {
-    return fail(res, 403, 'Bu kişi gruba eklenmez.');
+    return fail(res, 403, 'Bu kişi gruba eklenemez.');
   }
   conv.members.push(targetId);
   saveDb();
@@ -1168,8 +1497,11 @@ app.delete('/api/groups/:id/members/:userId', auth, (req, res) => {
     conv.admins = (conv.admins || []).filter((x) => x !== me.id);
     if (conv.memberBans) delete conv.memberBans[me.id];
     if (!conv.members.length) {
-      db.conversations = db.conversations.filter((c) => c.id !== conv.id);
-      delete db.messages[conv.id];
+      // Grubu yok etme; arşivle, mesajlar JSON dosyasında kalsın.
+      conv.deleted = true;
+      conv.deletedAt = now();
+      conv.deletedBy = me.id;
+      saveArchive({ kind: 'conversation', reason: 'all-members-left', conversation: JSON.parse(JSON.stringify(conv)), messages: (db.messages[conv.id] || []).slice() });
     } else if (!conv.admins.length) {
       conv.admins = [conv.members[0]];
     }
@@ -1214,8 +1546,11 @@ app.delete('/api/groups/:id', auth, (req, res) => {
   if (!conv || conv.type !== 'group' || !conv.members.includes(me.id)) return fail(res, 404, 'Grup bulunamadı.');
   if (!groupAdmin(conv, me)) return fail(res, 403, 'Grubu silmek için grup yöneticisi olmalısın.');
   const members = conv.members.slice();
-  db.conversations = db.conversations.filter((c) => c.id !== conv.id);
-  delete db.messages[conv.id];
+  // Silinen grup tamamen kaybolmaz; arşiv JSON dosyasına yazılır, mesajlar korunur.
+  conv.deleted = true;
+  conv.deletedAt = now();
+  conv.deletedBy = me.id;
+  saveArchive({ kind: 'conversation', reason: 'group-deleted', conversation: JSON.parse(JSON.stringify(conv)), messages: (db.messages[conv.id] || []).slice() });
   saveDb();
   for (const id of members) emitToUser(id, 'conv:removed', { convId: conv.id });
   res.json({ ok: true });
@@ -1244,7 +1579,8 @@ app.get('/api/conversations/:id/messages', auth, (req, res) => {
   const q = String(req.query.search || '').trim().toLocaleLowerCase('tr-TR');
   let list = (db.messages[conv.id] || []).filter((m) => canSeeMessage(conv, m, me.id) && !m.deleted);
   if (q) list = list.filter((m) => m.text.toLocaleLowerCase('tr-TR').includes(q));
-  const out = list.slice(-200).map(msgView);
+  const limit = Math.min(2000, Math.max(1, Number(req.query.limit) || 300));
+  const out = list.slice(-limit).map(msgView);
   res.json({
     ok: true,
     messages: out,
@@ -1328,16 +1664,17 @@ app.post('/api/conversations/:id/messages', auth, (req, res) => {
     emitToUser(mid, 'conv:update', { convId: conv.id });
   }
 
-  // Push bildirimi (susturulmuş sohbetler hariç)
+  // Push bildirimi (susturulmuş sohbetler ve hâlâ o sohbeti açık gören cihazlar hariç)
   for (const mid of conv.members) {
     if (mid === me.id) continue;
     if (!convAccess(conv, mid)) continue;
     if (!canSeeMessage(conv, msg, mid)) continue;
     if (conv.mutes && conv.mutes[mid]) continue;
+    if (userViewing(mid, conv.id)) continue;
     const senderName = me.firstName + ' ' + me.lastName;
     const title = conv.type === 'group' ? `${conv.name} — ${senderName}` : senderName;
     const bodyText = to ? 'Sana özel mesaj: ' + text : text;
-    pushToUser(mid, { title, body: bodyText.slice(0, 180), convId: conv.id, url: '/' });
+    pushToUser(mid, { type: 'message', title, body: bodyText.slice(0, 180), convId: conv.id, url: '/' });
   }
 
   res.json({ ok: true, message: msgView(msg) });
@@ -1355,6 +1692,9 @@ app.patch('/api/messages/:convId/:msgId', auth, (req, res) => {
   const text = typeof (req.body || {}).text === 'string' ? req.body.text.replace(/\r\n/g, '\n').trim() : '';
   if (!text) return fail(res, 400, 'Mesaj boş olamaz.');
   if (text.length > MAX_MESSAGE_LENGTH) return fail(res, 400, 'Mesaj çok uzun.');
+  if (msg.text !== text) {
+    saveArchive({ kind: 'message-edit', convId: conv.id, messageId: msg.id, userId: me.id, before: msg.text, after: text });
+  }
   msg.text = text;
   msg.editedAt = now();
   saveDb();
@@ -1374,7 +1714,12 @@ app.delete('/api/messages/:convId/:msgId', auth, (req, res) => {
   const msg = list.find((m) => m.id === req.params.msgId);
   if (!msg) return fail(res, 404, 'Mesaj bulunamadı.');
   if (msg.userId !== me.id) return fail(res, 403, 'Sadece kendi mesajını silebilirsin.');
+  // Silinen mesajın aslı arşiv JSON dosyasına kaydedilir, böylece hiçbir şey kaybolmaz.
+  if (!msg.deleted) {
+    saveArchive({ kind: 'message-delete', convId: conv.id, message: JSON.parse(JSON.stringify(msg)), originalText: msg.text });
+  }
   msg.deleted = true;
+  msg.deletedAt = now();
   msg.text = '';
   msg.editedAt = null;
   saveDb();
@@ -1415,8 +1760,15 @@ app.use('/api', (_req, res) => res.status(404).json({ error: 'Bulunamadı.' }));
 
 /* ------------------------------------------------------------------- start */
 
-loadDb();
+process.on('SIGTERM', () => { try { flushDb(); } catch (e) {} process.exit(0); });
+process.on('SIGINT', () => { try { flushDb(); } catch (e) {} process.exit(0); });
+process.on('exit', () => { try { flushDb(); } catch (e) {} });
 
-server.listen(PORT, '0.0.0.0', () => {
-  console.log(`Muhabbet sunucusu ${PORT} portunda çalışıyor.`);
-});
+(async () => {
+  await loadDb();
+  initVapid();
+  server.listen(PORT, '0.0.0.0', () => {
+    console.log(`Muhabbet sunucusu ${PORT} portunda çalışıyor.`);
+    if (ghEnabled) console.log('GitHub JSON yedekleme etkin: ' + GH_REPO + '/' + GH_PREFIX);
+  });
+})();

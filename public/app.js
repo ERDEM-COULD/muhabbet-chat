@@ -21,14 +21,28 @@
     msgSearch: '',
     editingId: null,
     verifyEmail: '',
-    cfg: { vapidPublicKey: '', emailConfigured: false },
+    cfg: { vapidPublicKey: '', emailConfigured: false, iceServers: null },
+    call: null,
     socket: null,
     deferredInstall: null,
     refreshTimer: null,
     myFriendCode: '',
+    deviceId: '',
   };
 
   try { S.token = localStorage.getItem('muhabbet:token') || ''; } catch (e) {}
+
+  function getDeviceId() {
+    try {
+      let d = localStorage.getItem('muhabbet:device');
+      if (!d) {
+        d = (window.crypto && crypto.randomUUID) ? crypto.randomUUID() : (Math.random().toString(36).slice(2) + Date.now().toString(36));
+        localStorage.setItem('muhabbet:device', d);
+      }
+      return d;
+    } catch (e) { return ''; }
+  }
+  S.deviceId = getDeviceId();
 
   /* ================================================================ API */
 
@@ -36,6 +50,7 @@
     opts = opts || {};
     const headers = { 'Content-Type': 'application/json' };
     if (S.token) headers.Authorization = 'Bearer ' + S.token;
+    if (S.deviceId) headers['X-Device-Id'] = S.deviceId;
     let res;
     try {
       res = await fetch('/api' + path, {
@@ -193,29 +208,19 @@
   function showAuth(msg) {
     closeModal();
     $('app').classList.add('hidden');
-    $('lockScreen').classList.add('hidden');
     $('authScreen').classList.remove('hidden');
     showAuthTab('login');
     setAuthNotice(msg || '');
     updateInstallNote();
   }
 
-  function showLock() {
-    $('authScreen').classList.add('hidden');
-    $('app').classList.add('hidden');
-    $('lockScreen').classList.remove('hidden');
-    $('lockUserText').textContent = S.user.firstName + ' ' + S.user.lastName + ' hesabı kilitli. Devam etmek için uygulama şifresini gir.';
-    $('lockPassword').value = '';
-    $('lockError').textContent = '';
-    setTimeout(() => $('lockPassword').focus(), 60);
-  }
-
   function forceLogout(msg) {
     S.token = '';
-    try { localStorage.removeItem('muhabbet:token'); sessionStorage.removeItem('muhabbet:unlocked'); } catch (e) {}
+    try { localStorage.removeItem('muhabbet:token'); } catch (e) {}
     if (S.socket) { S.socket.removeAllListeners(); S.socket.disconnect(); S.socket = null; }
     S.user = null; S.conversations = []; S.convId = null; S.conv = null; S.messages = [];
     S.online = new Set(); S.users = new Map(); S.typing.clear(); S.editingId = null; S.msgSearch = '';
+    if (S.call) cleanupCall();
     closeModal();
     showAuth(msg || '');
   }
@@ -260,7 +265,6 @@
 
   function showApp() {
     $('authScreen').classList.add('hidden');
-    $('lockScreen').classList.add('hidden');
     $('app').classList.remove('hidden');
     renderMe();
     renderMessages();
@@ -271,10 +275,11 @@
   }
 
   function enterApp() {
-    try { sessionStorage.setItem('muhabbet:unlocked', S.token); } catch (e) {}
     cacheUsers(S.user.friendsList || []);
     cacheUsers(S.user.blockedList || []);
     showApp();
+    // Uygulama açılınca bildirim iznini iste ve cihazı bildirimlere kaydet.
+    setTimeout(syncPushOnStart, 600);
   }
 
   function openSidebar() { $('app').classList.add('sidebar-open'); }
@@ -328,6 +333,8 @@
       subEl.textContent = 'Bir sohbet seç';
       $('chatMuteBtn').classList.add('hidden');
       $('chatInfoBtn').classList.add('hidden');
+      $('callAudioBtn').classList.add('hidden');
+      $('callVideoBtn').classList.add('hidden');
       $('composer').classList.add('hidden');
       $('composerLock').classList.add('hidden');
       return;
@@ -352,6 +359,13 @@
     info.classList.remove('hidden');
     info.textContent = c.type === 'group' ? 'ℹ' : '👤';
     info.title = c.type === 'group' ? 'Grup bilgisi' : 'Kişi bilgisi';
+    // Sesli / görüntülü arama kişisel sohbetlerde açık.
+    const callPeer = c.type === 'dm' ? otherMember(c) : null;
+    const canCall = !!(callPeer && callSupported());
+    $('callAudioBtn').classList.toggle('hidden', !canCall);
+    $('callVideoBtn').classList.toggle('hidden', !canCall);
+    // Dar ekranlarda kişisel sohbette bilgi düğmesi gizlenir (kişi kartında zaten var).
+    info.classList.toggle('hide-narrow', c.type === 'dm');
     const locked = c.type === 'group' && (c.myBan || (c.adminsOnly && !isAdminOf(c)));
     $('composer').classList.toggle('hidden', locked);
     const cl = $('composerLock');
@@ -464,6 +478,7 @@
       updateChatHeader();
       renderMessages();
       markRead();
+      sendClientState();
     } catch (e) {
       toast(e.message);
       S.convId = null; S.conv = null; S.messages = [];
@@ -624,12 +639,18 @@
         (u.showOnline ? '<p class="hint" style="margin:0">' + (S.online.has(u.id) ? 'Şu an çevrimiçi' : 'Şu an çevrimdışı') + '</p>' : '') +
         '</div><div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;padding-bottom:6px">' +
         (isBlocked ? '' : '<button type="button" class="btn-sm primary" id="cardDm">Mesaj gönder</button>') +
+        (isBlocked || !callSupported() ? '' : '<button type="button" class="btn-sm primary" id="cardCallAudio">📞 Sesli ara</button>') +
+        (isBlocked || !callSupported() ? '' : '<button type="button" class="btn-sm primary" id="cardCallVideo">📹 Görüntülü ara</button>') +
         (isBlocked ? '' : '<button type="button" class="btn-sm" id="cardFriend">' + (isFriend ? 'Arkadaşlıktan çıkar' : 'Arkadaş ekle') + '</button>') +
         (isBlocked ? '<button type="button" class="btn-sm" id="cardUnblock">Engeli kaldır</button>' : '<button type="button" class="btn-sm danger" id="cardBlock">Engelle</button>') +
         '</div>',
     });
     const dm = ov.querySelector('#cardDm');
     if (dm) dm.addEventListener('click', () => startDm(uid));
+    const ca = ov.querySelector('#cardCallAudio');
+    if (ca) ca.addEventListener('click', () => callUser(uid, 'audio'));
+    const cv = ov.querySelector('#cardCallVideo');
+    if (cv) cv.addEventListener('click', () => callUser(uid, 'video'));
     const fr = ov.querySelector('#cardFriend');
     if (fr) fr.addEventListener('click', async () => {
       try {
@@ -922,7 +943,7 @@
   function openSettings(tab) {
     const tabs = [
       ['profile', 'Profil'], ['account', 'Hesap'], ['privacy', 'Gizlilik'],
-      ['lock', 'Uygulama Kilidi'], ['push', 'Bildirimler'], ['friends', 'Arkadaşlar'], ['blocked', 'Engellenenler'],
+      ['push', 'Bildirimler'], ['friends', 'Arkadaşlar'], ['blocked', 'Engellenenler'],
     ];
     const ov = openModal({
       title: 'Ayarlar',
@@ -943,7 +964,6 @@
     if (tab === 'profile') settingsProfile(el);
     else if (tab === 'account') settingsAccount(el);
     else if (tab === 'privacy') settingsPrivacy(el);
-    else if (tab === 'lock') settingsLock(el);
     else if (tab === 'push') settingsPush(el);
     else if (tab === 'friends') settingsFriends(el);
     else if (tab === 'blocked') settingsBlocked(el);
@@ -1037,7 +1057,6 @@
     $('pwConfirm').addEventListener('click', async () => {
       try {
         await api('/me/password/confirm', { method: 'POST', body: { code: $('pwCode').value.trim(), newPassword: $('newPw').value } });
-        try { sessionStorage.setItem('muhabbet:unlocked', S.token); } catch (e) {}
         toast('Şifren değiştirildi. Diğer cihazlardaki oturumlar kapatıldı.');
         renderSettingsTab('account');
       } catch (e) { toast(e.message); }
@@ -1060,54 +1079,6 @@
     $('swReceipts').addEventListener('change', save);
   }
 
-  function settingsLock(el) {
-    if (S.user.lockEnabled) {
-      el.innerHTML =
-        '<div class="infobox">Uygulama kilidi <b>açık</b>. Uygulamayı her açtığında uygulama şifresi sorulur.</div>' +
-        '<div class="section-title">Uygulama şifresini değiştir</div>' +
-        '<div class="field"><label>Hesap şifren</label><input id="lockAccPw" type="password" autocomplete="current-password"></div>' +
-        '<div class="row-2"><div class="field"><label>Yeni uygulama şifresi</label><input id="newAppPw" type="password" autocomplete="new-password"></div><div class="field"><label>Yeni uygulama şifresi (tekrar)</label><input id="newAppPw2" type="password" autocomplete="new-password"></div></div>' +
-        '<p class="hint">En az 8 karakter, bir büyük harf, bir küçük harf ve bir rakam.</p>' +
-        '<button type="button" class="btn-sm primary" id="lockBtn">Uygulama Şifresini Değiştir</button>' +
-        '<div class="divider"></div><div class="section-title">Kilidi kapat</div>' +
-        '<div class="field"><label>Hesap şifren</label><input id="lockDisablePw" type="password" autocomplete="current-password"></div>' +
-        '<button type="button" class="btn-sm danger" id="lockDisableBtn">Kilidi Kapat</button>';
-      $('lockBtn').addEventListener('click', async () => {
-        try {
-          const d = await api('/me/lock', { method: 'POST', body: { enabled: true, accountPassword: $('lockAccPw').value, appPassword: $('newAppPw').value, appPassword2: $('newAppPw2').value } });
-          S.user = d.user;
-          try { sessionStorage.setItem('muhabbet:unlocked', S.token); } catch (e) {}
-          toast('Uygulama şifresi değiştirildi.');
-          renderSettingsTab('lock');
-        } catch (e) { toast(e.message); }
-      });
-      $('lockDisableBtn').addEventListener('click', async () => {
-        try {
-          const d = await api('/me/lock', { method: 'POST', body: { enabled: false, accountPassword: $('lockDisablePw').value } });
-          S.user = d.user;
-          toast('Uygulama kilidi kapatıldı.');
-          renderSettingsTab('lock');
-        } catch (e) { toast(e.message); }
-      });
-    } else {
-      el.innerHTML =
-        '<div class="infobox">Uygulama kilidi <b>kapalı</b>. Açtığında uygulamayı her açılışta bir şifre sorulur.</div>' +
-        '<div class="row-2"><div class="field"><label>Uygulama şifresi</label><input id="newAppPw" type="password" autocomplete="new-password"></div><div class="field"><label>Uygulama şifresi (tekrar)</label><input id="newAppPw2" type="password" autocomplete="new-password"></div></div>' +
-        '<p class="hint">En az 8 karakter, bir büyük harf, bir küçük harf ve bir rakam.</p>' +
-        '<div class="field"><label>Hesap şifren (doğrulama için)</label><input id="lockAccPw" type="password" autocomplete="current-password"></div>' +
-        '<button type="button" class="btn-primary" id="lockEnableBtn">Kilidi Aç</button>';
-      $('lockEnableBtn').addEventListener('click', async () => {
-        try {
-          const d = await api('/me/lock', { method: 'POST', body: { enabled: true, accountPassword: $('lockAccPw').value, appPassword: $('newAppPw').value, appPassword2: $('newAppPw2').value } });
-          S.user = d.user;
-          try { sessionStorage.setItem('muhabbet:unlocked', S.token); } catch (e) {}
-          toast('Uygulama kilidi açıldı.');
-          renderSettingsTab('lock');
-        } catch (e) { toast(e.message); }
-      });
-    }
-  }
-
   function urlBase64ToUint8Array(base64String) {
     const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
     const base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/');
@@ -1121,18 +1092,44 @@
     return 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
   }
 
-  async function enablePush() {
-    if (!pushSupported()) throw new Error('Bu tarayıcı bildirimleri desteklemiyor.');
-    const perm = await Notification.requestPermission();
-    if (perm !== 'granted') throw new Error('Bildirim izni verilmedi.');
+  // İzin verilmişse cihaz aboneliğini alır ve sunucuya kaydeder.
+  async function subscribePush() {
+    if (!pushSupported() || !S.user) return false;
+    if (Notification.permission !== 'granted') return false;
     const reg = await navigator.serviceWorker.ready;
     let sub = await reg.pushManager.getSubscription();
     if (!sub) {
       const key = S.cfg.vapidPublicKey;
-      if (!key) throw new Error('Bildirim anahtarı alınamadı.');
+      if (!key) return false;
       sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: urlBase64ToUint8Array(key) });
     }
     await api('/push/subscribe', { method: 'POST', body: { subscription: sub } });
+    return true;
+  }
+
+  async function enablePush() {
+    if (!pushSupported()) throw new Error('Bu tarayıcı bildirimleri desteklemiyor.');
+    const perm = await Notification.requestPermission();
+    if (perm !== 'granted') throw new Error('Bildirim izni verilmedi.');
+    const ok = await subscribePush();
+    if (!ok) throw new Error('Bildirim aboneliği oluşturulamadı.');
+  }
+
+  // Uygulama açılınca bildirim iznini ister; izin verilirse bildirimler yukarıdan gelir.
+  async function syncPushOnStart() {
+    if (!pushSupported() || !S.user) return;
+    try {
+      if (Notification.permission === 'granted') { await subscribePush(); return; }
+      if (Notification.permission === 'default') {
+        const perm = await Notification.requestPermission();
+        if (perm === 'granted') {
+          await subscribePush();
+          toast('Bildirimler açıldı. Artık yukarıdan bildirim alacaksın.');
+        } else if (perm === 'denied') {
+          showBanner('Bildirim izni kapalı. Tarayıcı veya telefon ayarlarından izin verebilirsin.', 9000);
+        }
+      }
+    } catch (e) {}
   }
 
   async function disablePush() {
@@ -1155,9 +1152,15 @@
       if (!st) return;
       if (!pushSupported()) { st.textContent = 'Bu tarayıcı push bildirimlerini desteklemiyor.'; return; }
       try {
+        if (Notification.permission === 'denied') {
+          st.innerHTML = 'Bildirim izni bu cihazda <b>engellenmiş</b>. Tarayıcı veya telefon ayarlarından Muhabbet için bildirimlere izin ver.';
+          return;
+        }
         const reg = await navigator.serviceWorker.ready;
         const sub = await reg.pushManager.getSubscription();
-        st.innerHTML = sub ? 'Bildirimler bu cihazda <b>açık</b>.' : 'Bildirimler bu cihazda <b>kapalı</b>.';
+        st.innerHTML = (Notification.permission === 'granted' && sub)
+          ? 'Bildirimler bu cihazda <b>açık</b>. Mesaj ve arama bildirimleri uygulama kapalıyken de gelir.'
+          : 'Bildirimler bu cihazda <b>kapalı</b>.';
       } catch (e) { st.textContent = 'Durum okunamadı: ' + e.message; }
     })();
     $('pushEnable').addEventListener('click', async () => {
@@ -1225,11 +1228,311 @@
     }));
   }
 
+  /* ============================================================ aramalar (WebRTC) */
+
+  const CALL_RING_MS = 45000;
+  let audioCtx = null;
+
+  function callSupported() {
+    return !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia && window.RTCPeerConnection);
+  }
+
+  function iceConfig() {
+    if (S.cfg && Array.isArray(S.cfg.iceServers) && S.cfg.iceServers.length) return { iceServers: S.cfg.iceServers };
+    return { iceServers: [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] }] };
+  }
+
+  function sendClientState() {
+    if (!S.socket || !S.socket.connected || !S.user) return;
+    let active = false;
+    try { active = !document.hidden && document.hasFocus(); } catch (e) {}
+    S.socket.emit('client:state', { active, convId: S.convId || null });
+  }
+
+  function fmtDur(ms) {
+    const total = Math.max(0, Math.floor(ms / 1000));
+    const m = Math.floor(total / 60);
+    const s = total % 60;
+    return String(m).padStart(2, '0') + ':' + String(s).padStart(2, '0');
+  }
+
+  function tryPlayBeep() {
+    try {
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      if (!Ctx) return;
+      audioCtx = audioCtx || new Ctx();
+      if (audioCtx.state === 'suspended') audioCtx.resume();
+      const t0 = audioCtx.currentTime;
+      for (let i = 0; i < 2; i++) {
+        const o = audioCtx.createOscillator();
+        const g = audioCtx.createGain();
+        o.type = 'sine';
+        o.frequency.value = i === 0 ? 740 : 880;
+        g.gain.setValueAtTime(0.0001, t0 + i * 0.28);
+        g.gain.exponentialRampToValueAtTime(0.18, t0 + i * 0.28 + 0.03);
+        g.gain.exponentialRampToValueAtTime(0.0001, t0 + i * 0.28 + 0.22);
+        o.connect(g).connect(audioCtx.destination);
+        o.start(t0 + i * 0.28);
+        o.stop(t0 + i * 0.28 + 0.25);
+      }
+    } catch (e) {}
+  }
+
+  function stopRinging(c) {
+    if (!c) return;
+    clearInterval(c.beepTimer);
+    clearInterval(c.vibTimer);
+    clearTimeout(c.expireTimer);
+    try { if (navigator.vibrate) navigator.vibrate(0); } catch (e) {}
+  }
+
+  function startRinging(c) {
+    stopRinging(c);
+    c.ringStart = Date.now();
+    tryPlayBeep();
+    c.beepTimer = setInterval(tryPlayBeep, 2200);
+    try {
+      if (navigator.vibrate) {
+        navigator.vibrate([400, 250, 400]);
+        c.vibTimer = setInterval(() => { try { navigator.vibrate([400, 250, 400]); } catch (e) {} }, 2200);
+      }
+    } catch (e) {}
+    c.expireTimer = setTimeout(() => {
+      const cur = S.call;
+      if (!cur || cur.id !== c.id || cur.state !== 'ringing') return;
+      if (cur.dir === 'in') declineCall();
+      else { toast('Cevap yok.'); endCall(cur.id); }
+    }, CALL_RING_MS);
+  }
+
+  function renderCallUi() {
+    const ov = $('callOverlay');
+    const c = S.call;
+    if (!c) {
+      ov.classList.add('hidden');
+      $('callRemoteVideo').srcObject = null;
+      $('callLocalVideo').srcObject = null;
+      $('callMuteBtn').textContent = '🎤';
+      $('callCamBtn').textContent = '📷';
+      return;
+    }
+    ov.classList.remove('hidden');
+    $('callAvatarWrap').innerHTML = c.peerUser ? avatarWithDot(c.peerUser, 'large') : '';
+    $('callName').textContent = c.peerName || 'Arama';
+    if (c.state === 'active') $('callStatus').textContent = fmtDur(Date.now() - (c.startedAt || Date.now()));
+    else if (c.state === 'ringing' && c.dir === 'in') $('callStatus').textContent = (c.media === 'video' ? 'Görüntülü' : 'Sesli') + ' arama geliyor…';
+    else if (c.state === 'ringing') $('callStatus').textContent = 'Aranıyor…';
+    else $('callStatus').textContent = 'Bağlanıyor…';
+
+    const incoming = c.dir === 'in' && c.state === 'ringing';
+    $('callAcceptBtn').classList.toggle('hidden', !incoming);
+    $('callMuteBtn').classList.toggle('hidden', incoming);
+    $('callCamBtn').classList.toggle('hidden', incoming || c.media !== 'video');
+    $('callEndBtn').setAttribute('title', incoming ? 'Reddet' : 'Kapat');
+
+    const remoteV = $('callRemoteVideo');
+    const hasRemoteVideo = c.media === 'video' && !!c.remoteHasVideo;
+    remoteV.classList.toggle('audio-only', !hasRemoteVideo);
+    $('callAvatarBox').classList.toggle('hidden', hasRemoteVideo);
+    $('callLocalVideo').classList.toggle('hidden', c.media !== 'video' || !c.localStream);
+    $('callMuteBtn').textContent = c.muted ? '🔇' : '🎤';
+    $('callMuteBtn').classList.toggle('off', !!c.muted);
+    $('callCamBtn').textContent = c.camOff ? '🚫' : '📷';
+    $('callCamBtn').classList.toggle('off', !!c.camOff);
+  }
+
+  function cleanupCall() {
+    const c = S.call;
+    if (!c) return;
+    stopRinging(c);
+    clearInterval(c.durTimer);
+    try {
+      if (c.pc) {
+        c.pc.onicecandidate = null;
+        c.pc.ontrack = null;
+        c.pc.onconnectionstatechange = null;
+        c.pc.close();
+      }
+    } catch (e) {}
+    try { if (c.localStream) c.localStream.getTracks().forEach((t) => t.stop()); } catch (e) {}
+    S.call = null;
+    renderCallUi();
+  }
+
+  function callConnected(c) {
+    if (!S.call || S.call !== c) return;
+    if (c.state !== 'active') {
+      stopRinging(c);
+      c.state = 'active';
+      c.startedAt = Date.now();
+      clearInterval(c.durTimer);
+      c.durTimer = setInterval(() => { if (S.call === c && c.state === 'active') $('callStatus').textContent = fmtDur(Date.now() - c.startedAt); }, 1000);
+    }
+    renderCallUi();
+  }
+
+  function createPeer(c) {
+    const pc = new RTCPeerConnection(iceConfig());
+    c.pc = pc;
+    try { c.localStream.getTracks().forEach((t) => pc.addTrack(t, c.localStream)); } catch (e) {}
+    c.remoteStream = new MediaStream();
+    $('callRemoteVideo').srcObject = c.remoteStream;
+    try { $('callRemoteVideo').play().catch(() => {}); } catch (e) {}
+
+    pc.ontrack = (ev) => {
+      try {
+        if (ev.streams && ev.streams[0]) {
+          ev.streams[0].getTracks().forEach((t) => { if (!c.remoteStream.getTracks().some((x) => x.id === t.id)) c.remoteStream.addTrack(t); });
+        } else if (ev.track) {
+          c.remoteStream.addTrack(ev.track);
+        }
+        c.remoteHasVideo = c.remoteStream.getVideoTracks().some((t) => t.readyState === 'live');
+      } catch (e) {}
+      try { $('callRemoteVideo').play().catch(() => {}); } catch (e) {}
+      callConnected(c);
+    };
+    pc.onicecandidate = (ev) => {
+      if (ev.candidate && S.socket) S.socket.emit('rtc:signal', { callId: c.id, data: { candidate: ev.candidate } });
+    };
+    pc.onconnectionstatechange = () => {
+      if (!S.call || S.call !== c) return;
+      if (pc.connectionState === 'connected') callConnected(c);
+      else if (pc.connectionState === 'failed' || pc.connectionState === 'closed') endCall(c.id);
+    };
+    return pc;
+  }
+
+  async function startCallUI(conv, media) {
+    if (!callSupported()) { toast('Bu cihaz sesli/görüntülü aramayı desteklemiyor.'); return; }
+    if (S.call) { toast('Zaten bir aramadasın.'); return; }
+    if (!conv || conv.type !== 'dm') { toast('Arama kişisel sohbetlerde yapılabilir.'); return; }
+    const other = otherMember(conv);
+    if (!other) return;
+    if (!S.socket || !S.socket.connected) { toast('Sunucuya bağlanılamadı.'); return; }
+    let stream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: media === 'video' });
+    } catch (e) {
+      toast(media === 'video' ? 'Kamera veya mikrofon izni alınamadı.' : 'Mikrofon izni alınamadı.');
+      return;
+    }
+    const user = userById(other.id) || other;
+    const id = (window.crypto && crypto.randomUUID) ? crypto.randomUUID() : ('c-' + Date.now() + '-' + Math.random().toString(36).slice(2));
+    const c = {
+      id, convId: conv.id, peer: other.id, peerUser: user, peerName: user.fullName || convTitle(conv),
+      media: media === 'video' ? 'video' : 'audio', dir: 'out', state: 'ringing',
+      localStream: stream, muted: false, camOff: false, startedAt: 0, remoteHasVideo: false,
+    };
+    S.call = c;
+    $('callLocalVideo').srcObject = stream;
+    $('callLocalVideo').muted = true;
+    try { $('callLocalVideo').play().catch(() => {}); } catch (e) {}
+    renderCallUi();
+    startRinging(c);
+    S.socket.emit('call:start', { callId: id, convId: conv.id, to: other.id, media: c.media });
+  }
+
+  function onIncomingCall(d) {
+    if (!d || !d.callId || !S.user) return;
+    if (S.call) {
+      if (S.call.id !== d.callId && S.socket) S.socket.emit('call:decline', { callId: d.callId, reason: 'busy' });
+      return;
+    }
+    const from = d.from || {};
+    if (from.id) cacheUsers([from]);
+    const user = from.id ? (userById(from.id) || from) : null;
+    S.call = {
+      id: d.callId, convId: d.convId, peer: from.id || null, peerUser: user, peerName: from.fullName || 'Bilinmeyen',
+      media: d.media === 'video' ? 'video' : 'audio', dir: 'in', state: 'ringing',
+      localStream: null, muted: false, camOff: false, startedAt: 0, remoteHasVideo: false,
+    };
+    renderCallUi();
+    startRinging(S.call);
+  }
+
+  async function acceptCall() {
+    const c = S.call;
+    if (!c || c.dir !== 'in' || c.state !== 'ringing') return;
+    if (!callSupported()) { toast('Bu cihaz aramayı desteklemiyor.'); declineCall(); return; }
+    try {
+      c.localStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: c.media === 'video' });
+    } catch (e) {
+      toast(c.media === 'video' ? 'Kamera veya mikrofon izni alınamadı.' : 'Mikrofon izni alınamadı.');
+      declineCall();
+      return;
+    }
+    if (!S.call || S.call !== c) { try { c.localStream.getTracks().forEach((t) => t.stop()); } catch (e) {} return; }
+    stopRinging(c);
+    c.state = 'connecting';
+    $('callLocalVideo').srcObject = c.localStream;
+    $('callLocalVideo').muted = true;
+    try { $('callLocalVideo').play().catch(() => {}); } catch (e) {}
+    renderCallUi();
+    if (S.socket) S.socket.emit('call:accept', { callId: c.id });
+    if (S.convId !== c.convId) openConv(c.convId);
+  }
+
+  function declineCall() {
+    const c = S.call;
+    if (!c) return;
+    if (S.socket) {
+      if (c.dir === 'in') S.socket.emit('call:decline', { callId: c.id });
+      else S.socket.emit('call:end', { callId: c.id });
+    }
+    cleanupCall();
+  }
+
+  function endCall(callId) {
+    const c = S.call;
+    if (!c) return;
+    if (callId && c.id !== callId) return;
+    if (S.socket) S.socket.emit('call:end', { callId: c.id });
+    cleanupCall();
+  }
+
+  async function handleSignal(d) {
+    const c = S.call;
+    if (!c || !d || d.callId !== c.id) return;
+    const data = d.data || {};
+    try {
+      if (data.sdp) {
+        if (data.sdp.type === 'offer') {
+          if (!c.pc) createPeer(c);
+          await c.pc.setRemoteDescription(new RTCSessionDescription(data.sdp));
+          const answer = await c.pc.createAnswer();
+          await c.pc.setLocalDescription(answer);
+          if (S.socket) S.socket.emit('rtc:signal', { callId: c.id, data: { sdp: c.pc.localDescription } });
+        } else if (data.sdp.type === 'answer') {
+          if (c.pc && !c.pc.currentRemoteDescription) await c.pc.setRemoteDescription(new RTCSessionDescription(data.sdp));
+        }
+      } else if (data.candidate && c.pc) {
+        try { await c.pc.addIceCandidate(new RTCIceCandidate(data.candidate)); } catch (e) {}
+      }
+    } catch (e) {
+      console.warn('Arama sinyali hatası:', e);
+    }
+  }
+
+  async function callUser(uid, media) {
+    try {
+      const d = await api('/dm', { method: 'POST', body: { userId: uid } });
+      closeModal();
+      await loadConversations();
+      await openConv(d.conversation.id);
+      const c = currentConv();
+      if (c) startCallUI(c, media);
+    } catch (e) { toast(e.message); }
+  }
+
   /* ---------------------------------------------------------- socket */
 
   function connectSocket() {
     if (S.socket) { S.socket.removeAllListeners(); S.socket.disconnect(); }
-    S.socket = io({ auth: { token: S.token } });
+    S.socket = io({ auth: { token: S.token, deviceId: S.deviceId } });
+    S.socket.on('connect', () => {
+      sendClientState();
+      subscribePush().catch(() => {});
+    });
     S.socket.on('connect_error', (err) => {
       if (err && /auth/i.test(err.message || '')) forceLogout('Oturumun sona erdi. Tekrar giriş yap.');
     });
@@ -1285,6 +1588,38 @@
       showBanner('⚠ ' + d.message + (d.mailSent ? ' — E-posta ile bilgi gönderildi.' : ' — E-posta servisi bağlı değil.'), 15000);
       toast(d.message);
     });
+
+    /* arama olayları */
+    S.socket.on('call:incoming', (d) => onIncomingCall(d));
+    S.socket.on('call:accepted', async (d) => {
+      const c = S.call;
+      if (!c || !d || d.callId !== c.id || c.dir !== 'out') return;
+      stopRinging(c);
+      c.state = 'connecting';
+      renderCallUi();
+      try {
+        if (!c.pc) createPeer(c);
+        const offer = await c.pc.createOffer({ offerToReceiveAudio: true, offerToReceiveVideo: c.media === 'video' });
+        await c.pc.setLocalDescription(offer);
+        if (S.socket) S.socket.emit('rtc:signal', { callId: c.id, data: { sdp: c.pc.localDescription } });
+      } catch (e) {
+        toast('Arama başlatılamadı.');
+        endCall(c.id);
+      }
+    });
+    S.socket.on('rtc:signal', (d) => handleSignal(d));
+    S.socket.on('call:declined', (d) => {
+      const c = S.call;
+      if (!c || !d || d.callId !== c.id) return;
+      toast(d.reason === 'busy' ? c.peerName + ' şu an başka bir aramada.' : c.peerName + ' aramayı reddetti.');
+      cleanupCall();
+    });
+    S.socket.on('call:ended', (d) => {
+      const c = S.call;
+      if (!c || !d || d.callId !== c.id) return;
+      if (c.state !== 'active' && c.dir === 'out') toast(d.reason === 'missed' ? 'Cevap yok.' : 'Arama sona erdi.');
+      cleanupCall();
+    });
   }
 
   /* ---------------------------------------------------------- kurulum / SW */
@@ -1308,9 +1643,13 @@
     if (!('serviceWorker' in navigator)) return;
     navigator.serviceWorker.register('/sw.js').catch(() => {});
     navigator.serviceWorker.addEventListener('message', (e) => {
-      if (e.data && e.data.type === 'open-conv' && e.data.convId && S.user) {
-        openConv(e.data.convId);
-      }
+      const m = e.data || {};
+      if (m.type === 'open-conv' && m.convId && S.user) openConv(m.convId);
+      else if (m.type === 'open-call' && m.callId && S.socket) S.socket.emit('call:fetch', { callId: m.callId });
+      else if (m.type === 'call-decline' && m.callId) {
+        if (S.socket) S.socket.emit('call:decline', { callId: m.callId });
+        if (S.call && S.call.id === m.callId) cleanupCall();
+      } else if (m.type === 'resubscribe-push') subscribePush().catch(() => {});
     });
     window.addEventListener('beforeinstallprompt', (e) => {
       e.preventDefault();
@@ -1423,19 +1762,6 @@
         toast('Yeni kod gönderildi.');
       } catch (err) { $('verifyError').textContent = err.message; }
     });
-
-    /* kilit */
-    $('lockForm').addEventListener('submit', async (e) => {
-      e.preventDefault();
-      $('lockError').textContent = '';
-      try {
-        await api('/me/lock/verify', { method: 'POST', body: { password: $('lockPassword').value }, noLogout: true });
-        try { sessionStorage.setItem('muhabbet:unlocked', S.token); } catch (err) {}
-        $('lockPassword').value = '';
-        showApp();
-      } catch (err) { $('lockError').textContent = err.message; }
-    });
-    $('lockLogoutBtn').addEventListener('click', logout);
 
     /* kenar çubuğu */
     $('meBtn').addEventListener('click', () => openSettings('profile'));
@@ -1560,10 +1886,46 @@
       updateInstallNote();
     });
 
+    /* arama düğmeleri */
+    $('callAudioBtn').addEventListener('click', () => { const c = currentConv(); if (c) startCallUI(c, 'audio'); });
+    $('callVideoBtn').addEventListener('click', () => { const c = currentConv(); if (c) startCallUI(c, 'video'); });
+    $('callAcceptBtn').addEventListener('click', acceptCall);
+    $('callEndBtn').addEventListener('click', () => {
+      const c = S.call;
+      if (!c) return;
+      if (c.dir === 'in' && c.state === 'ringing') declineCall();
+      else endCall(c.id);
+    });
+    $('callMuteBtn').addEventListener('click', () => {
+      const c = S.call;
+      if (!c || !c.localStream) return;
+      c.muted = !c.muted;
+      c.localStream.getAudioTracks().forEach((t) => { t.enabled = !c.muted; });
+      renderCallUi();
+    });
+    $('callCamBtn').addEventListener('click', () => {
+      const c = S.call;
+      if (!c || !c.localStream) return;
+      c.camOff = !c.camOff;
+      c.localStream.getVideoTracks().forEach((t) => { t.enabled = !c.camOff; });
+      renderCallUi();
+    });
+
+    /* ilk dokunuşta bildirim izni (bazı tarayıcılar kullanıcı etkileşimi ister) */
+    let pushGestureBound = false;
+    if (!pushGestureBound) {
+      pushGestureBound = true;
+      document.addEventListener('pointerdown', () => {
+        if (S.user && pushSupported() && Notification.permission === 'default') syncPushOnStart();
+      }, { passive: true });
+    }
+
     /* odak / görünürlük */
-    window.addEventListener('focus', () => { if (S.user && S.convId) markRead(); });
+    window.addEventListener('focus', () => { if (S.user && S.convId) markRead(); sendClientState(); });
+    window.addEventListener('blur', () => sendClientState());
     document.addEventListener('visibilitychange', () => {
       if (!document.hidden && S.user && S.convId) markRead();
+      sendClientState();
     });
   }
 
@@ -1574,17 +1936,16 @@
     registerSw();
     try { S.cfg = await api('/config', { noLogout: true }); } catch (e) {}
     updateInstallNote();
+    // Bildirimden gelen arama bağlantısındaki parametreyi temizle.
+    try {
+      if (location.search && /[?&]call=/.test(location.search)) history.replaceState(null, '', location.pathname);
+    } catch (e) {}
 
     if (S.token) {
       try {
         const d = await api('/me', { noLogout: true });
         S.user = d.user;
-        if (S.user.lockEnabled && sessionStorage.getItem('muhabbet:unlocked') !== S.token) {
-          showLock();
-        } else {
-          sessionStorage.setItem('muhabbet:unlocked', S.token);
-          enterApp();
-        }
+        enterApp();
         return;
       } catch (e) {
         forceLogout(e && e.message ? e.message : '');

@@ -12,7 +12,7 @@
   <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%236366f1'/%3E%3Cstop offset='1' stop-color='%238b5cf6'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='16' fill='url(%23g)'/%3E%3Cpath d='M18 22h28a4 4 0 0 1 4 4v14a4 4 0 0 1-4 4H32l-9 8v-8h-5a4 4 0 0 1-4-4V26a4 4 0 0 1 4-4z' fill='%23fff'/%3E%3Ccircle cx='25' cy='33' r='2.6' fill='%236366f1'/%3E%3Ccircle cx='32' cy='33' r='2.6' fill='%236366f1'/%3E%3Ccircle cx='39' cy='33' r='2.6' fill='%236366f1'/%3E%3C/svg%3E" />
   <link rel="apple-touch-icon" href="/icon-192.png" />
-  <link rel="stylesheet" href="/style.css" />
+  <link rel="stylesheet" href="/style.css?v=2" />
 </head>
 <body>
 
@@ -174,6 +174,8 @@
           <h2 id="chatName">Muhabbet</h2>
           <p id="chatSub">Bir sohbet seç</p>
         </div>
+        <button type="button" id="callAudioBtn" class="icon-btn light hidden" title="Sesli ara" aria-label="Sesli ara">📞</button>
+        <button type="button" id="callVideoBtn" class="icon-btn light hidden" title="Görüntülü ara" aria-label="Görüntülü ara">📹</button>
         <button type="button" id="chatSearchBtn" class="icon-btn light" title="Sohbette ara" aria-label="Sohbette ara">🔍</button>
         <button type="button" id="chatMuteBtn" class="icon-btn light hidden" title="Bildirimleri sustur" aria-label="Bildirimleri sustur">🔔</button>
         <button type="button" id="chatInfoBtn" class="icon-btn light hidden" title="Bilgi" aria-label="Bilgi">ℹ</button>
@@ -213,11 +215,30 @@
     </main>
   </div>
 
+  <!-- ============================== ARAMA EKRANI ============================== -->
+  <div id="callOverlay" class="call-overlay hidden" role="dialog" aria-label="Arama">
+    <div class="call-stage">
+      <video id="callRemoteVideo" class="call-remote-video audio-only" autoplay playsinline></video>
+      <div id="callAvatarBox" class="call-avatar-box">
+        <span id="callAvatarWrap"></span>
+        <div id="callName" class="call-name"></div>
+        <div id="callStatus" class="call-status"></div>
+      </div>
+      <video id="callLocalVideo" class="call-local-video hidden" autoplay playsinline muted></video>
+    </div>
+    <div class="call-controls">
+      <button type="button" id="callMuteBtn" class="call-btn" title="Mikrofonu kapat" aria-label="Mikrofon">🎤</button>
+      <button type="button" id="callCamBtn" class="call-btn hidden" title="Kamerayı kapat" aria-label="Kamera">📷</button>
+      <button type="button" id="callAcceptBtn" class="call-btn accept hidden" title="Cevapla" aria-label="Cevapla">📞</button>
+      <button type="button" id="callEndBtn" class="call-btn end" title="Kapat" aria-label="Kapat">✕</button>
+    </div>
+  </div>
+
   <div id="modalRoot"></div>
   <div id="toast" class="toast hidden"></div>
 
   <script src="/socket.io/socket.io.js"></script>
-  <script src="/app.js"></script>
+  <script src="/app.js?v=2"></script>
   <script src="/nolock.js"></script>
 </body>
 </html>

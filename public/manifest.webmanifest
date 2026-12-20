@@ -1,12 +1,13 @@
 {
+  "id": "/",
   "name": "Muhabbet — Sohbet",
   "short_name": "Muhabbet",
-  "description": "Hesaplı, kişisel sohbetli, gruplu gerçek zamanlı sohbet uygulaması.",
+  "description": "Hesaplı, kişisel sohbetli, gruplu, sesli ve görüntülü aramalı gerçek zamanlı sohbet uygulaması.",
   "lang": "tr",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
-  "orientation": "portrait-primary",
+  "orientation": "any",
   "background_color": "#f2f4fb",
   "theme_color": "#6366f1",
   "icons": [

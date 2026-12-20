@@ -52,9 +52,22 @@ Not: Uygulama ikonu için `desktop/` klasörüne 256x256 bir `icon.ico` koyup `d
 
 ## 3) Sunucu tarafı (Render)
 
+- **UptimeRobot uyandırma adresi:** `https://muhabbet-chat.onrender.com/wake` (kısayollar: `/ping`, `/uptimerobot`). Bu adres giriş ekranını aşar, giriş gerektirmez ve hemen `ok` yanıtı verir. UptimeRobot'ta HTTP(s) izleyicisi olarak bu adresi ekleyin (5 dakikada bir). Uygulamanın kendisi `/` adresindedir.
+- **Sesli/görüntülü arama:** Arama sinyalleri Socket.IO üzerinden gider, ses/görüntü tarayıcılar arasında doğrudan (WebRTC) akar. Sıkı güvenlik duvarı arkasındaki ağlar için isteğe bağlı ortam değişkenleri: `TURN_URL` (virgülle birden fazla), `TURN_USERNAME`, `TURN_CREDENTIAL`.
+- **Bildirimler:** Kullanıcı uygulamayı açınca bildirim izni istenir. İzin verilince cihaz abone edilir; mesaj ve arama bildirimleri uygulama kapalıyken de gelir. VAPID anahtarları veri dosyasına kaydedilir, sunucu yeniden başlasa da abonelikler bozulmaz. İsterseniz Render panelinde `VAPID_PUBLIC_KEY` ve `VAPID_PRIVATE_KEY` de tanımlayabilirsiniz.
+- **JSON veri ve silinmeme:** Tüm veriler `data/db.json` (hesaplar, oturumlar, sohbetler, mesajlar, bildirim abonelikleri, VAPID), `data/archive.json` (silinen mesajlar, düzenleme geçmişi, silinen gruplar) ve `data/backups/db-YYYY-AA-GG.json` (günlük tam kopya, son 60 gün) dosyalarında tutulur. Mesajlar artık 500 ile sınırlanmaz, silinen hiçbir mesaj/grup yok edilmez; arşive alınır.
+- **Render yeniden başlatmalarında kalıcılık:** Render'ın ücretsiz planında disk kalıcı değildir. İki seçenek vardır:
+  1. **Render Disk (önerilen, ücretli plan):** Servise bir disk ekleyin ve bağlama noktasını (mount path) `/opt/render/project/src/data` yapın.
+  2. **GitHub JSON yedeği (ücretsiz):** GitHub'da boş bir özel depo açın (örn. `kullanici/muhabbet-veri`) ve ilk dosyayı oluşturmak için depoya bir `README.md` ekleyin. Render panelinde servis → **Environment** bölümüne ekleyin:
+     - `GITHUB_BACKUP_TOKEN` = depoya yazma yetkili GitHub anahtarı (fine-grained token, Contents: Read and write)
+     - `GITHUB_BACKUP_REPO` = `kullanici/muhabbet-veri`
+     - İsteğe bağlı: `GITHUB_BACKUP_BRANCH`, `GITHUB_BACKUP_PATH` (varsayılan `muhabbet-data`)
+     Sunucu veriyi bu depoya JSON olarak yazar; sunucu boş bir diske başlarsa veriyi otomatik olarak depodan geri yükler. Sırları sohbete veya dosyaya yazmayın.
+
+
 - Yayın her `git push` sonrası otomatik yenilenir.
 - E-posta gönderimi için Render panelinde servis → **Environment** bölümüne ekleyin:
   - `RESEND_API_KEY` = https://resend.com adresinden alınan anahtar
   - `MAIL_FROM` = `Muhabbet <onboarding@resend.dev>` (test için) veya doğrulanmış alan adınızdan bir adres
-- Ücretsiz Render planında dosya sistemi kalıcı değildir; yeniden başlatmada hesaplar ve mesajlar silinir. Kalıcı veri için ücretli disk veya harici veritabanı gerekir.
+- Ücretsiz Render planında dosya sistemi kalıcı değildir; yukarıdaki iki seçenekten biri (Render Disk veya GitHub JSON yedeği) kurulmazsa yeniden başlatmada veriler sıfırlanır.
 - Render'da servis 15 dakika hareketsizlikten sonra uyur; ilk açılış 30-50 saniye sürebilir.
